@@ -14,6 +14,7 @@ struct PreviewState {
     size_t selected=0;
     size_t point=0;
     int tool=0; // select/move zone, polygon, mesh, pan
+    int curve_axis=0;
     float zoom=1;
     QPointF pan;
     bool grid=true,zones=true;
@@ -42,6 +43,7 @@ public:
     std::function<void(size_t)> selectPoint;
     std::function<void(size_t,size_t,QPointF)> movePolygon;
     std::function<void(size_t,size_t,QPointF)> moveMesh;
+    std::function<void(size_t,size_t,int,QPointF)> moveHandle;
     std::function<void(size_t,size_t,QPointF)> moveCorner;
     std::function<void(size_t,QPointF)> moveZone;
     std::function<void(size_t,int,QPointF)> moveRegion;
@@ -71,8 +73,8 @@ private:
     bool dragging=false;
     bool spacePan=false,panning=false;
     int point=-1;
+    int tangent=-1;
     std::atomic<float> pixelRatio{1};
     std::atomic<unsigned> frames{0};
     QString referenceFile;
 };
-

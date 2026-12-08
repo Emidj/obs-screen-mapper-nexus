@@ -1,8 +1,8 @@
 param(
  [string]$Module=(Join-Path $PSScriptRoot 'dist\obs-screen-mapper\bin\64bit\obs-screen-mapper.dll'),
  [string]$Label='optimized',
- [string]$Zig='C:/Tools/zig-0.15.2\zig.exe',
- [string]$ObsSdk='C:/SDK/obs-studio-32.2.2',
+ [string]$Zig='C:\Tools\zig-0.15.2\zig.exe',
+ [string]$ObsSdk='C:\SDK\obs-studio-32.2.2',
  [string]$ObsInstall='C:\Program Files\obs-studio'
 )
 $ErrorActionPreference='Stop';$root=$PSScriptRoot;$build=Join-Path $root 'build';$bench=Join-Path $build 'benchmarks'

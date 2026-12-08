@@ -1,6 +1,6 @@
 param(
-    [string]$Zig = 'C:/Tools/zig-0.15.2\zig.exe',
-    [string]$ObsSdk = 'C:/SDK/obs-studio-32.2.2',
+    [string]$Zig = 'C:\Tools\zig-0.15.2\zig.exe',
+    [string]$ObsSdk = 'C:\SDK\obs-studio-32.2.2',
     [string]$ObsInstall = 'C:\Program Files\obs-studio',
     [string]$ResourceCompiler = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\rc.exe'
 )
@@ -14,7 +14,7 @@ $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $build 'zig-cache'
 $env:ZIG_LOCAL_CACHE_DIR = Join-Path $build 'zig-local'
 # Import only the public libobs symbols used by this phase; no third-party binaries copied.
 $exports = @(
- 'obs_register_source_s','obs_data_get_int','obs_data_set_default_int',
+ 'obs_properties_get_param','obs_properties_set_param','obs_source_showing','obs_property_list_item_count','obs_property_list_item_string','obs_source_get_id','obs_source_enum_active_sources','obs_register_source_s','obs_data_get_int','obs_data_set_default_int',
  'obs_properties_create','obs_properties_add_int','obs_properties_add_text',
  'obs_startup','obs_shutdown','obs_open_module','obs_init_module','obs_source_get_type','obs_source_is_group','obs_property_list_item_disable',
  'obs_source_create','obs_source_get_width','obs_source_get_height','obs_source_properties',
@@ -89,5 +89,3 @@ try {
     if ($LASTEXITCODE) { throw "GPU test failed: $LASTEXITCODE" }
 } finally { $env:PATH = $previousPath }
 Get-FileHash (Join-Path $bin 'obs-screen-mapper.dll') | Format-List
-
-

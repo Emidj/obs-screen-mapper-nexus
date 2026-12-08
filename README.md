@@ -1,15 +1,15 @@
-# OBS Screen Mapper NEXUS 1.0
+# OBS Screen Mapper NEXUS 1.1
 
 **Map. Split. Warp.** Turn existing OBS video, camera, image and scene sources into multi-surface visuals with a native Windows x64 source and an integrated editor. Mapper reuses the selected source texture; it does not create another video player.
 
-**[Download the official 1.0 release](https://github.com/Emidj/obs-screen-mapper-nexus/releases/tag/v1.0)**
+**[Download the official 1.1 release](https://github.com/Emidj/obs-screen-mapper-nexus/releases/tag/v1.1)**
 
-![OBS Screen Mapper NEXUS 1.0 feature overview](docs/images/screen-mapper-1.0.png)
+![OBS Screen Mapper NEXUS 1.1 feature overview](docs/images/screen-mapper-1.0.png)
 
 ## Features
 
 - Dynamic zones: add, duplicate, hide, delete and reorder surfaces; no fixed six-zone limit.
-- **Split, Repeat and Custom UV** layouts to spread one source across surfaces or repeat it independently.
+- **Split, Repeat, Custom UV and Multisource** layouts to spread one source across surfaces or repeat it independently.
 - **Polygon and Smooth Mesh** tools that work together, with curvature and soft control-point selection.
 - **Rectangle, ellipse, PNG and SVG masks**, with alpha/luminance modes, inversion, strength and editable shape geometry.
 - Mesh adaptation to the crop without initially deforming the content.
@@ -18,6 +18,19 @@
 - Isolated source preview or full-scene reference, including nested groups.
 - Portable presets with included resources, starter layouts, undo/redo and persistent editor state.
 - Three-panel editor and compact OBS properties, localized in English, Spanish, German, French and Italian.
+
+## New in 1.1
+
+- **Multisource:** optionally select a different existing OBS source for each zone from **Video / UV**. Shared inputs are captured once per mapper pass; no separate video player is introduced.
+- Adding a zone preserves the existing zones' sizes and positions. **Distribute** explicitly rearranges them.
+- Adapting a mesh to a rectangular crop starts with linear edges. Rectangular tessellation follows the adapted control rows, columns and crop corners, including combined Polygon contours.
+- Select a mesh point and enable its curve to edit connected incoming/outgoing tangent handles and their lengths/angles. Endpoints expose only connected handles. The editor proposes the vertical axis for side points and the horizontal axis for top/bottom points.
+- Perspective handles frame the visible mask bounding rectangle. Optional GPU **2x antialiasing** improves output edges at four times the composition pixel count.
+- Schema 9 presets persist per-zone source assignments, mesh curves and antialiasing. New presets are not guaranteed to load in older builds.
+
+This revision passed isolated libobs D3D11 tests with OBS 32.2.2 and 33.0.3, editor/localization checks, installer tests and an upgrade from the previous 1.1 package. These checks do not establish prolonged live-session, HDR or every GPU/driver compatibility. Elliptical mesh tessellation remains approximate; inverted mesh faces are rejected. Antialiasing is capped at 16384 pixels per texture side and is not shown in the isolated unclipped preview.
+
+See [1.1 validation](docs/validation/release-1.1.json). Published installer/runtime bytes match the validated official local delivery. Source publication updates documentation and normalizes developer-specific build paths without changing the plugin implementation.
 
 ## Real examples
 
@@ -48,7 +61,7 @@
 ## Install or update
 
 1. Close OBS Studio.
-2. Run `OBS-Screen-Mapper-1.0-Windows-x64-Setup.exe` from the release.
+2. Run `OBS-Screen-Mapper-1.1-Windows-x64-Setup.exe` from the release.
 3. Confirm your OBS folder and choose **Install / Update**.
 4. Reopen OBS and add **OBS Screen Mapper** from Sources, then select an existing OBS input and open the editor.
 

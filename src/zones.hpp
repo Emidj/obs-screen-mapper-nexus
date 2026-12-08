@@ -13,9 +13,9 @@
 
 namespace mapping {
 struct Rect { float x = 0, y = 0, w = 1, h = 1; };
-struct Zone { std::string id, name; bool visible = true; Rect destination, uv; Polygon polygon; Mesh mesh; std::shared_ptr<const Surface> surface; Mask mask; Transform transform; };
-enum class Mode { Split, Repeat, Custom };
-struct Layout { std::vector<Zone> zones; Mode mode = Mode::Split; bool automatic = true; };
+struct Zone { std::string id, name; bool visible = true; Rect destination, uv; Polygon polygon; Mesh mesh; std::shared_ptr<const Surface> surface; Mask mask; Transform transform; std::string input_uuid; };
+enum class Mode { Split, Repeat, Custom, Multisource };
+struct Layout { std::vector<Zone> zones; Mode mode = Mode::Split; bool automatic = true; int antialiasing=1; };
 inline float bounded(double value, float fallback = 0)
 {
     return std::isfinite(value) ? float(std::clamp(value, 0.0, 1.0)) : fallback;
@@ -41,7 +41,7 @@ inline void arrange(Layout &layout)
 inline Rect source_uv(const Layout &layout, size_t index)
 {
     if (layout.mode == Mode::Custom) return layout.zones[index].uv;
-    if (layout.mode == Mode::Repeat) return {};
+    if (layout.mode == Mode::Repeat || layout.mode == Mode::Multisource) return {};
     const float count = float(layout.zones.size());
     return {float(index) / count, 0, 1 / count, 1};
 }
@@ -87,6 +87,7 @@ inline Mesh read_mesh(obs_data_t *data)
         }
         obs_data_array_release(points);
     }
+    if(auto *curves=obs_data_get_array(data,"mesh_curves")){for(size_t i=0;i<obs_data_array_count(curves);++i){auto *item=obs_data_array_item(curves,i);CurveHandles curve;for(int axis=0;axis<2;++axis){const auto prefix=std::string(axis?"v_":"u_");curve.enabled[axis]=obs_data_get_bool(item,(prefix+"enabled").c_str());curve.incoming[axis]={float(obs_data_get_double(item,(prefix+"in_x").c_str())),float(obs_data_get_double(item,(prefix+"in_y").c_str()))};curve.outgoing[axis]={float(obs_data_get_double(item,(prefix+"out_x").c_str())),float(obs_data_get_double(item,(prefix+"out_y").c_str()))};}mesh.curves.push_back(curve);obs_data_release(item);}obs_data_array_release(curves);}
     validate_mesh(mesh); return mesh;
 }
 inline void write_mesh(obs_data_t *data,const Mesh &mesh)
@@ -103,12 +104,14 @@ inline void write_mesh(obs_data_t *data,const Mesh &mesh)
         obs_data_array_push_back(points,item); obs_data_release(item);
     }
     obs_data_set_array(data,"mesh_points",points); obs_data_array_release(points);
+    auto *curves=obs_data_array_create();for(const auto &curve:mesh.curves){auto *item=obs_data_create();for(int axis=0;axis<2;++axis){const auto prefix=std::string(axis?"v_":"u_");obs_data_set_bool(item,(prefix+"enabled").c_str(),curve.enabled[axis]);obs_data_set_double(item,(prefix+"in_x").c_str(),curve.incoming[axis].x);obs_data_set_double(item,(prefix+"in_y").c_str(),curve.incoming[axis].y);obs_data_set_double(item,(prefix+"out_x").c_str(),curve.outgoing[axis].x);obs_data_set_double(item,(prefix+"out_y").c_str(),curve.outgoing[axis].y);}obs_data_array_push_back(curves,item);obs_data_release(item);}obs_data_set_array(data,"mesh_curves",curves);obs_data_array_release(curves);
 }
 inline Layout read(obs_data_t *settings)
 {
     Layout layout;
+    layout.antialiasing=obs_data_get_int(settings,"output_antialiasing")==2?2:1;
     const std::string mode = obs_data_get_string(settings, "distribution");
-    layout.mode = mode == "repeat" ? Mode::Repeat : mode == "custom" ? Mode::Custom : Mode::Split;
+    layout.mode = mode == "multisource" ? Mode::Multisource : mode == "repeat" ? Mode::Repeat : mode == "custom" ? Mode::Custom : Mode::Split;
     layout.automatic = !obs_data_has_user_value(settings, "automatic_layout") || obs_data_get_bool(settings, "automatic_layout");
     auto *array = obs_data_get_array(settings, "zones");
     if (!array) { Zone zone; zone.id = "1"; zone.name = mapper_i18n::text("Zona 1"); layout.zones.push_back(std::move(zone)); }
@@ -117,6 +120,7 @@ inline Layout read(obs_data_t *settings)
             auto *item = obs_data_array_item(array, i);
             Zone zone;
             zone.id = obs_data_get_string(item, "id");
+            zone.input_uuid = obs_data_get_string(item, "input_uuid");
             // Repair missing/duplicate IDs deterministically, preserving valid IDs.
             if (zone.id.empty() || std::any_of(layout.zones.begin(), layout.zones.end(), [&](const Zone &z) { return z.id == zone.id; })) {
                 zone.id = "recovered-" + std::to_string(i);
@@ -161,6 +165,7 @@ inline void write(obs_data_t *settings, const Layout &layout)
     for (const auto &zone : layout.zones) {
         auto *item = obs_data_create();
         obs_data_set_string(item, "id", zone.id.c_str()); obs_data_set_string(item, "name", zone.name.c_str());
+        obs_data_set_string(item, "input_uuid", zone.input_uuid.c_str());
         obs_data_set_bool(item, "visible", zone.visible);
         write_rect(item, "dst_", zone.destination); write_rect(item, "uv_", zone.uv);
         obs_data_set_bool(item, "polygon_enabled", zone.polygon.enabled);
@@ -185,7 +190,9 @@ inline void write(obs_data_t *settings, const Layout &layout)
     }
     obs_data_set_array(settings, "zones", array); obs_data_array_release(array);
     obs_data_set_bool(settings, "automatic_layout", layout.automatic);
-    obs_data_set_int(settings, "mapping_schema", 7);
+    obs_data_set_int(settings,"output_antialiasing",layout.antialiasing);
+    obs_data_set_string(settings,"distribution",layout.mode==Mode::Multisource?"multisource":layout.mode==Mode::Custom?"custom":layout.mode==Mode::Repeat?"repeat":"split");
+    obs_data_set_int(settings, "mapping_schema", 9);
 }
 inline size_t selection(obs_data_t *settings, const Layout &layout)
 {
@@ -198,6 +205,7 @@ inline void load_editor(obs_data_t *settings, const Layout &layout, size_t index
     if (layout.zones.empty()) { obs_data_set_string(settings, "selected_zone", ""); return; }
     const auto &zone = layout.zones[index];
     obs_data_set_string(settings, "selected_zone", zone.id.c_str());
+    obs_data_set_string(settings, "zone_input_uuid", zone.input_uuid.c_str());
     obs_data_set_string(settings, "zone_name", zone.name.c_str()); obs_data_set_bool(settings, "zone_visible", zone.visible);
     write_rect(settings, "zone_dst_", zone.destination); write_rect(settings, "zone_uv_", zone.uv);
     obs_data_set_bool(settings,"zone_polygon",zone.polygon.enabled);
@@ -234,6 +242,8 @@ inline std::string new_id(const Layout &layout)
 }
 inline void action(Layout &layout, size_t &index, const std::string &operation)
 {
+    // Only the explicit Distribute command may reposition existing zones.
+    if(operation=="add"||operation=="duplicate"||operation=="delete"||operation=="up"||operation=="down")layout.automatic=false;
     if (operation == "add" || operation == "duplicate") {
         Zone zone;
         if (operation == "duplicate" && !layout.zones.empty()) zone = layout.zones[index];
@@ -251,4 +261,3 @@ inline void action(Layout &layout, size_t &index, const std::string &operation)
     arrange(layout);
 }
 }
-

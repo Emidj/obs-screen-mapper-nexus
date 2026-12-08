@@ -47,8 +47,10 @@ bool imageData(const QByteArray &bytes,const QString &extension,QString &error) 
 bool assetId(const QString &id) {static QRegularExpression pattern("^[0-9a-f]{64}\\.(png|svg|jpg|bmp)$");return pattern.match(id).hasMatch();}
 bool presetId(const QString &id) {return !QUuid(id).isNull()&&QUuid(id).toString(QUuid::WithoutBraces)==id;}
 bool validateSettings(const QJsonObject &settings,QString &error) {
-    if(!number(settings,"mapping_schema",1,7,true)||!number(settings,"canvas_width",16,16384,true,true)||!number(settings,"canvas_height",16,16384,true,true))return fail(error,mapper_i18n::text("Versión o tamaño de canvas no admitidos."));
-    const auto mode=settings.value("distribution").toString();if(mode!="split"&&mode!="repeat"&&mode!="custom")return fail(error,mapper_i18n::text("Distribución desconocida."));
+    if(!number(settings,"output_antialiasing",1,2,true))return fail(error,mapper_i18n::text("Antialiasing no válido."));
+    if(!number(settings,"mapping_schema",1,9,true)||!number(settings,"canvas_width",16,16384,true,true)||!number(settings,"canvas_height",16,16384,true,true))return fail(error,mapper_i18n::text("Versión o tamaño de canvas no admitidos."));
+    const auto mode=settings.value("distribution").toString();if(mode!="split"&&mode!="repeat"&&mode!="custom"&&mode!="multisource")return fail(error,mapper_i18n::text("Distribución desconocida."));
+    if(mode=="multisource"&&settings.value("mapping_schema").toInt()<8)return fail(error,mapper_i18n::text("Distribución desconocida."));
     if(!boolean(settings,"automatic_layout")||!text(settings,"selected_zone",128)||!settings.value("zones").isArray())return fail(error,mapper_i18n::text("Estructura de zonas no válida."));
     QSet<QString> ids;qint64 surfaceVertices=0,pointsTotal=0;
     for(auto value:settings.value("zones").toArray()) {
@@ -61,6 +63,7 @@ bool validateSettings(const QJsonObject &settings,QString &error) {
         }
         if(!number(zone,"mesh_domain",0,2,true)||!number(zone,"mesh_domain_cx",0,1)||!number(zone,"mesh_domain_cy",0,1)||!number(zone,"mesh_domain_rx",.000001,1)||!number(zone,"mesh_domain_ry",.000001,1))return fail(error,mapper_i18n::text("Dominio de malla no válido."));
         const int columns=zone.value("mesh_columns").toInt(4),rows=zone.value("mesh_rows").toInt(4);
+        if(zone.contains("mesh_curves")){if(!zone["mesh_curves"].isArray())return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));const auto curves=zone["mesh_curves"].toArray();if(!curves.isEmpty()&&curves.size()!=columns*rows)return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));if(!curves.isEmpty()&&settings["mapping_schema"].toInt()<9)return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));for(auto curve:curves){if(!curve.isObject())return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));for(const auto &prefix:{QString("u_"),QString("v_")}){if(!boolean(curve.toObject(),prefix+"enabled"))return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));for(const auto &key:{"in_x","in_y","out_x","out_y"})if(!number(curve.toObject(),prefix+key,-2,2))return fail(error,mapper_i18n::text("Tiradores de curva no válidos."));}}}
         if(!number(zone,"mesh_columns",2,16,true)||!number(zone,"mesh_rows",2,16,true))return fail(error,mapper_i18n::text("Resolución de malla no válida."));
         int polygonPoints=4;
         if(zone.contains("polygon_vertices")) {
@@ -98,6 +101,10 @@ bool references(QJsonObject &settings,const std::function<bool(QString&,bool)> &
     if(settings.contains("editor")){auto editor=settings.value("editor").toObject();QString path=editor.value("reference").toString();if(!path.isEmpty()&&!visit(path,false))return false;editor["reference"]=path;editor.remove("last_preset");settings["editor"]=editor;}
     return true;
 }
+void stripBindings(QJsonObject &settings){
+    settings.remove("input_uuid");settings.remove("zone_input_uuid");settings.remove("_mapper_original_uuid");
+    for(auto it=settings.begin();it!=settings.end();++it){if(it.value().isObject()){auto object=it.value().toObject();stripBindings(object);it.value()=object;}else if(it.value().isArray()){auto array=it.value().toArray();for(qsizetype i=0;i<array.size();++i)if(array[i].isObject()){auto object=array[i].toObject();stripBindings(object);array[i]=object;}it.value()=array;}}
+}
 }
 QByteArray MapperPresets::readFile(const QString &path,QString &error) {
     error.clear();QFile file(path);if(!file.open(QIODevice::ReadOnly)||file.size()>fileLimit){error=mapper_i18n::text("No se puede leer el preset o supera 96 MiB.");return {};}
@@ -110,10 +117,11 @@ bool MapperPresets::writeFile(const QString &path,const QByteArray &bytes,QStrin
 QByteArray MapperPresets::encode(obs_data_t *settings,const QString &name,QString &error) {
     error.clear();if(name.trimmed().isEmpty()||name.size()>128||name.contains(QChar(0))){error=mapper_i18n::text("Usa un nombre de preset entre 1 y 128 caracteres.");return {};}
     auto input=QJsonDocument::fromJson(QByteArray(obs_data_get_json(settings))).object();QJsonObject config;
-    for(const auto &key:{"mapping_schema","canvas_width","canvas_height","distribution","automatic_layout","selected_zone","zones","editor"})if(input.contains(key))config[key]=input.value(key);
+    for(const auto &key:{"mapping_schema","canvas_width","canvas_height","distribution","automatic_layout","output_antialiasing","selected_zone","zones","editor"})if(input.contains(key))config[key]=input.value(key);
     if(!config.contains("canvas_width"))config["canvas_width"]=double(obs_data_get_int(settings,"canvas_width"));
     if(!config.contains("canvas_height"))config["canvas_height"]=double(obs_data_get_int(settings,"canvas_height"));
     if(!config.contains("distribution"))config["distribution"]=QString::fromUtf8(obs_data_get_string(settings,"distribution"));
+    stripBindings(config);
     if(!validateSettings(config,error))return {};
     QMap<QString,QJsonObject> assets;QMap<QString,QString> paths;qint64 total=0;
     if(!references(config,[&](QString &path,bool mask){
@@ -139,9 +147,9 @@ bool MapperPresets::validate(const QByteArray &bytes,QJsonObject &document,QStri
     auto json=QJsonDocument::fromJson(bytes,&parse);if(parse.error!=QJsonParseError::NoError||!json.isObject())return fail(error,mapper_i18n::text("El archivo no contiene JSON válido."));
     auto root=json.object();if(root.value("format")!="obs-screen-mapper-preset"||!number(root,"version",1,1,true,true))return fail(error,mapper_i18n::text("Formato o versión de preset no admitidos."));
     if(!text(root,"name",128,true)||root.value("name").toString().trimmed().isEmpty()||!root.value("settings").isObject()||!root.value("assets").isArray())return fail(error,mapper_i18n::text("Estructura de preset no válida."));
-    auto config=root.value("settings").toObject();if(!validateSettings(config,error))return false;
+    auto config=root.value("settings").toObject();stripBindings(config);if(!validateSettings(config,error))return false;
     // Imported data never supplies a source binding or runtime/UI implementation fields.
-    const QSet<QString> allowed{"mapping_schema","canvas_width","canvas_height","distribution","automatic_layout","selected_zone","zones","editor"};
+    const QSet<QString> allowed{"mapping_schema","canvas_width","canvas_height","distribution","automatic_layout","output_antialiasing","selected_zone","zones","editor"};
     for(auto it=config.begin();it!=config.end();){if(!allowed.contains(it.key()))it=config.erase(it);else ++it;}
     QMap<QString,QByteArray> assets;qint64 total=0;
     for(auto value:root.value("assets").toArray()) {
@@ -210,10 +218,3 @@ QByteArray MapperPresets::load(const QString &id,QString &error) const {
     if(!found->revision.isEmpty()&&hash(bytes)!=found->revision){error=mapper_i18n::text("La revisión del preset no coincide con su integridad guardada.");return {};}
     QJsonObject document;if(!validate(bytes,document,error))return {};return bytes;
 }
-
-
-
-
-
-
-

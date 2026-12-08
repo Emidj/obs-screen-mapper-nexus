@@ -1,4 +1,4 @@
-#define Version "1.0"
+#define Version "1.1"
 [Setup]
 #ifdef TestBuild
 AppId=OBSscreenMapperIsolatedInstallerTest
@@ -10,7 +10,7 @@ OutputDir=..\build\installer
 AppId=OBSscreenMapper
 PrivilegesRequired=admin
 DefaultDirName={commonappdata}\obs-studio\plugins\obs-screen-mapper
-OutputBaseFilename=OBS-Screen-Mapper-1.0-Engine
+OutputBaseFilename=OBS-Screen-Mapper-1.1-Engine
 OutputDir=..\build\installer
 #endif
 AppName=OBS Screen Mapper
@@ -37,11 +37,11 @@ WizardImageStretch=yes
 WizardImageBackColor=$1A0F09
 SetupIconFile=assets\nexus-installer.ico
 UninstallDisplayIcon={uninstallexe}
-VersionInfoVersion=1.0.0.0
-VersionInfoTextVersion=1.0
-VersionInfoProductVersion=1.0.0.0
-VersionInfoProductTextVersion=1.0
-VersionInfoDescription=OBS Screen Mapper 1.0 Setup
+VersionInfoVersion=1.1.0.0
+VersionInfoTextVersion={#Version}
+VersionInfoProductVersion=1.1.0.0
+VersionInfoProductTextVersion={#Version}
+VersionInfoDescription=OBS Screen Mapper 1.1 Setup
 ShowLanguageDialog=no
 LanguageDetectionMethod=uilanguage
 UninstallDisplayName=OBS Screen Mapper {#Version}
@@ -197,7 +197,3 @@ Type: dirifempty; Name: "{app}\data\examples"
 Type: dirifempty; Name: "{app}\data"
 Type: dirifempty; Name: "{app}\uninstall"
 Type: dirifempty; Name: "{app}"
-
-
-
-

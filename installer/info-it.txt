@@ -1,4 +1,4 @@
-OBS Screen Mapper NEXUS · 1.0
+OBS Screen Mapper NEXUS · 1.1
 a plugin from DjEmiMas
 
 Sorgente nativa per OBS Studio 32.2.x / 33.0.x su Windows x64.

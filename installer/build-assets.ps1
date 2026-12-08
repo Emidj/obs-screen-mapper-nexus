@@ -50,4 +50,3 @@ try{
     }finally{$writer.Dispose();$stream.Dispose()}
 }finally{$sidebar.Dispose();$logo.Dispose()}
 Write-Output 'NEXUS branding assets prepared from supplied originals.'
-

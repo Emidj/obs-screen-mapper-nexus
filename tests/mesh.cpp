@@ -51,5 +51,16 @@ int main()
     check(!surface.error.empty(),"inconsistent control count rejected");
     mesh=Mesh{}; mesh.enabled=true; mesh.points[0].x=std::numeric_limits<float>::quiet_NaN();
     check(!compile_surface(mesh,Polygon{}).error.empty(),"nonfinite control rejected");
+    mesh=Mesh{};mesh.enabled=true;mesh.smooth=false;resize_mesh(mesh,2,2);
+    enable_curve(mesh,0,0,true);check(near(displacement(mesh,.25f,0).y,0),"enabling neutral handles keeps a linear segment unchanged");
+    mesh.curves[0].outgoing[0].y=.2f;const auto curvedPoint=displacement(mesh,.25f,0);check(curvedPoint.y>.08f&&curvedPoint.y<.09f,"manual outgoing handle controls cubic curve amplitude");
+    check(near(displacement(mesh,0,0).y,0)&&near(displacement(mesh,1,0).y,0)&&near(displacement(mesh,.25f,1).y,0),"curve handles keep endpoints and opposite edge fixed");
+    enable_curve(mesh,0,0,false);check(near(displacement(mesh,.25f,0).y,0),"disabling selected curve restores its linear edge");
+    enable_curve(mesh,0,1,true);mesh.curves[0].outgoing[1].x=.2f;check(displacement(mesh,0,.25f).x>.08f,"vertical axis has independent curve handles");
+    mesh.curves[0].incoming[0].x=std::numeric_limits<float>::quiet_NaN();check(!validate_mesh(mesh),"nonfinite curve handles are rejected");
+    mesh=Mesh{};mesh.enabled=true;mesh.smooth=false;mesh.domain=2;mesh.axis_x=.27f;mesh.axis_y=.21f;resize_mesh(mesh,2,2);mesh.points[3]={-.08f,-.15f};surface=compile_surface(mesh,Polygon{});
+    bool corners=true;for(size_t i=0;i<4;++i){const auto p=control_base(mesh,float(i%2),float(i/2));const auto expected=deform(mesh,{p.x,p.y,0,0});bool found=false;for(auto v:surface.triangles)if(near(v.mask_x,p.x)&&near(v.mask_y,p.y)&&near(v.x,expected.x)&&near(v.y,expected.y))found=true;corners=corners&&found;}check(surface.error.empty()&&corners,"rendered cropped surface passes exactly through moved visible mesh corners");
+    check(!curve_side_active(mesh,0,0,0)&&curve_side_active(mesh,0,0,1)&&curve_side_active(mesh,3,1,0)&&!curve_side_active(mesh,3,1,1),"endpoint tangents expose only connected curve segments");
+    polygon=Polygon{};polygon.enabled=true;polygon.vertices={{.1f,.1f,0,0},{.9f,.2f,1,0},{.8f,.9f,1,1},{.2f,.8f,0,1}};surface=compile_surface(mesh,polygon);check(surface.error.empty()&&!surface.triangles.empty(),"adapted grid clips correctly with a combined polygon contour");
     std::puts("PASS: mesh geometry validation complete");
 }

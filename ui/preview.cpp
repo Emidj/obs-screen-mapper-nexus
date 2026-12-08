@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "preview.hpp"
+#include "../src/visible-region.hpp"
 
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -48,6 +49,7 @@ mapping::Vertex regionPoint(const mapping::Zone &z,int tool,int point) {
     return {m.center_x+(point?m.width*factor:0),m.center_y+(point?m.height*factor:0),0,0};
 }
 mapping::Vertex transformPoint(int point){return point==0?mapping::Vertex{1,1,0,0}:mapping::Vertex{.5f,-.12f,0,0};}
+mapping::Vertex meshHandle(const mapping::Zone &zone,size_t point,int axis,int side){const auto &mesh=zone.mesh;const auto base=mapping::control_base(mesh,float(point%size_t(mesh.columns))/float(mesh.columns-1),float(point/size_t(mesh.columns))/float(mesh.rows-1));auto p=mapping::deform(mesh,{base.x,base.y,0,0});if(side>=0&&point<mesh.curves.size()){const auto h=side?mesh.curves[point].outgoing[axis]:mesh.curves[point].incoming[axis];p.x+=h.x;p.y+=h.y;}return p;}
 }
 MapperPreview::MapperPreview(obs_source_t *source,QWidget *parent):QWidget(parent),draft(obs_source_get_ref(source)) {
     setObjectName("mapperPreview"); setAttribute(Qt::WA_NativeWindow); setAttribute(Qt::WA_PaintOnScreen);
@@ -136,6 +138,7 @@ void MapperPreview::draw(void *opaque,uint32_t width,uint32_t height) {
         const auto &zone=s->layout.zones[z]; if(!zone.visible) continue;
         const bool selected=z==s->selected;
         std::vector<mapping::Vertex> boundary=zone.polygon.enabled?zone.polygon.vertices:mapping::Polygon{}.vertices;
+        if(selected&&s->tool==4){const auto b=mapping::visible_region(zone);boundary={{b.x,b.y,0,0},{b.x+b.w,b.y,1,0},{b.x+b.w,b.y+b.h,1,1},{b.x,b.y+b.h,0,1}};}
         std::vector<QPointF> outline;
         for(size_t i=0;i<boundary.size();++i) {
             auto a=boundary[i],b=boundary[(i+1)%boundary.size()];
@@ -158,9 +161,10 @@ void MapperPreview::draw(void *opaque,uint32_t width,uint32_t height) {
         }
         if(selected&&s->tool==0)for(int i=0;i<2;++i){const auto q=pixel(projectedLocal(zone,transformPoint(i),float(s->width),float(s->height),false));if(std::isfinite(q.x())&&std::isfinite(q.y())){const float size=11/v.scale;box(float(q.x())-size/2,float(q.y())-size/2,size,size,1,.75f,.2f);}}
         if(selected && s->tool==1 && zone.polygon.enabled) for(size_t index=0;index<boundary.size();++index) { auto q=pixel(localPoint(zone,boundary[index]));if(!std::isfinite(q.x())||!std::isfinite(q.y()))continue;const bool active=index==s->point;const float size=(active?10:7)/v.scale; box(float(q.x())-size/2,float(q.y())-size/2,size,size,active?1.0f:.1f,active?.7f:.9f,active?.2f:1.0f); }
-        if(selected&&s->tool==4&&zone.transform.pinned){std::vector<QPointF> corners;for(size_t i=0;i<4;++i){const float u=i==1||i==2?1.0f:0,vv=i>=2?1.0f:0;const auto p=pixel(projectedLocal(zone,{u,vv,0,0},float(s->width),float(s->height),false));corners.push_back(p);if(std::isfinite(p.x())&&std::isfinite(p.y())){const float size=(i==s->point?12:9)/v.scale;box(float(p.x())-size/2,float(p.y())-size/2,size,size,1,.7f,.15f);}}corners.push_back(corners.front());line(corners,1,.7f,.15f);}
+        if(selected&&s->tool==4&&zone.transform.pinned){std::vector<QPointF> corners;for(size_t i=0;i<4;++i){const auto p=pixel(projectedLocal(zone,mapping::perspective_control(zone,i),float(s->width),float(s->height),false));corners.push_back(p);if(std::isfinite(p.x())&&std::isfinite(p.y())){const float size=(i==s->point?12:9)/v.scale;box(float(p.x())-size/2,float(p.y())-size/2,size,size,1,.7f,.15f);}}corners.push_back(corners.front());line(corners,1,.7f,.15f);}
         if(selected && s->tool==2 && zone.mesh.enabled && zone.mesh.error.empty()) {
             const auto &mesh=zone.mesh;
+            if(s->point<mesh.curves.size()&&mesh.curves[s->point].enabled[s->curve_axis]){const auto origin=pixel(projectedLocal(zone,meshHandle(zone,s->point,s->curve_axis,-1),float(s->width),float(s->height),false));for(int side=0;side<2;++side){if(!mapping::curve_side_active(mesh,s->point,s->curve_axis,side))continue;const auto p=pixel(projectedLocal(zone,meshHandle(zone,s->point,s->curve_axis,side),float(s->width),float(s->height),false));if(std::isfinite(p.x())&&std::isfinite(p.y())){line({origin,p},1,.45f,.85f);const float size=9/v.scale;box(float(p.x())-size/2,float(p.y())-size/2,size,size,1,.45f,.85f);}}}
             auto gridLine=[&](float ax,float ay,float bx,float by){
                 const std::vector<std::pair<double,double>> parts{{0,1}};
                 for(const auto &part:parts){std::vector<QPointF> points;const int steps=std::max(mesh.rows,mesh.columns)*4;for(int i=0;i<=steps;++i){const float t=float(part.first+(part.second-part.first)*i/steps);const auto base=mapping::control_base(mesh,ax+(bx-ax)*t,ay+(by-ay)*t);points.push_back(pixel(localPoint(zone,{base.x,base.y,0,0})));}line(points,.1f,.65f,.9f);}
@@ -194,7 +198,7 @@ QImage MapperPreview::renderFrame() {
 }
 void MapperPreview::mousePressEvent(QMouseEvent *event) {
     if(event->button()!=Qt::LeftButton && event->button()!=Qt::MiddleButton) return;
-    setFocus(); last=event->position(); auto s=std::atomic_load(&state); point=-1;
+    setFocus(); last=event->position(); auto s=std::atomic_load(&state); point=-1;tangent=-1;
     auto localPoint=[&](const mapping::Zone &z,mapping::Vertex p){return projectedLocal(z,p,float(s->width),float(s->height));};
     panning=s->tool==3||spacePan||event->button()==Qt::MiddleButton;
     if(panning) { dragging=true; grabMouse(); return; }
@@ -203,7 +207,7 @@ void MapperPreview::mousePressEvent(QMouseEvent *event) {
         float best=14;
         if(s->tool==0)for(int i=0;i<2;++i){const auto q=widgetPoint(projectedLocal(zone,transformPoint(i),float(s->width),float(s->height),false));const float distance=float(QLineF(q,last).length());if(std::isfinite(distance)&&distance<best){best=distance;point=i;}}
         if(s->tool==6||(s->tool==5&&(zone.mask.kind==1||zone.mask.kind==2)))for(int i=0;i<2;++i){const auto q=widgetPoint(localPoint(zone,regionPoint(zone,s->tool,i)));const float distance=float(QLineF(q,last).length());if(std::isfinite(distance)&&distance<best){best=distance;point=i;}}
-        if(s->tool==4&&zone.transform.pinned)for(size_t i=0;i<4;++i){const auto q=widgetPoint(projectedLocal(zone,{i==1||i==2?1.0f:0,i>=2?1.0f:0,0,0},float(s->width),float(s->height),false));const float distance=float(QLineF(q,last).length());if(std::isfinite(distance)&&distance<best){best=distance;point=int(i);}}
+        if(s->tool==4&&zone.transform.pinned)for(size_t i=0;i<4;++i){const auto q=widgetPoint(projectedLocal(zone,mapping::perspective_control(zone,i),float(s->width),float(s->height),false));const float distance=float(QLineF(q,last).length());if(std::isfinite(distance)&&distance<best){best=distance;point=int(i);}}
         if(s->tool==1 && zone.polygon.enabled) for(size_t i=0;i<zone.polygon.vertices.size();++i) {
             const auto p=widgetPoint(localPoint(zone,zone.polygon.vertices[i])); const float distance=float(QLineF(p,last).length()); if(distance<best) { best=distance; point=int(i); }
         }
@@ -212,18 +216,20 @@ void MapperPreview::mousePressEvent(QMouseEvent *event) {
             const float distance=float(QLineF(p,last).length()); if(distance<best) { best=distance; point=int(i); }
         }
     }
+    if(s->tool==2&&s->selected<s->layout.zones.size()){const auto &zone=s->layout.zones[s->selected];if(s->point<zone.mesh.curves.size()&&zone.mesh.curves[s->point].enabled[s->curve_axis])for(int side=0;side<2;++side){if(!mapping::curve_side_active(zone.mesh,s->point,s->curve_axis,side))continue;auto p=widgetPoint(projectedLocal(zone,meshHandle(zone,s->point,s->curve_axis,side),float(s->width),float(s->height),false));if(std::isfinite(p.x())&&QLineF(p,last).length()<12){tangent=side;point=int(s->point);break;}}}
     bool hit=point>=0;
     if(point<0) {
         const auto p=canvasPoint(last);
         for(size_t i=s->layout.zones.size();i>0;--i) { const auto &z=s->layout.zones[i-1];
-            QPolygonF outline;const auto boundary=z.polygon.enabled?z.polygon.vertices:mapping::Polygon{}.vertices;
+            QPolygonF outline;auto boundary=z.polygon.enabled?z.polygon.vertices:mapping::Polygon{}.vertices;
+            if(s->tool==4){const auto b=mapping::visible_region(z);boundary={{b.x,b.y,0,0},{b.x+b.w,b.y,1,0},{b.x+b.w,b.y+b.h,1,1},{b.x,b.y+b.h,0,1}};}
             for(size_t j=0;j<boundary.size();++j){auto a=boundary[j],b=boundary[(j+1)%boundary.size()];const int count=z.mesh.enabled?16:1;
                 for(int step=0;step<count;++step){const float t=float(step)/count;outline<<localPoint(z,{a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,0,0});}}
             const bool finite=std::all_of(outline.begin(),outline.end(),[](QPointF q){return std::isfinite(q.x())&&std::isfinite(q.y());});
             if(z.visible && finite&&outline.containsPoint(p,Qt::OddEvenFill)) {hit=true;if(selectZone) selectZone(i-1); break; }
         }
     }
-    else if(selectPoint) selectPoint(size_t(point));
+    else if(selectPoint && tangent<0) selectPoint(size_t(point));
     if(!hit)return;
     dragging=true; grabMouse(); if(beginEdit) beginEdit();
 }
@@ -239,14 +245,14 @@ void MapperPreview::mouseMoveEvent(QMouseEvent *event) {
             if(s->tool==0)p=transformPoint(point);
             if(s->tool==5||s->tool==6)p=regionPoint(z,s->tool,point);
             if(s->tool==1&&size_t(point)<z.polygon.vertices.size())p=z.polygon.vertices[size_t(point)];
-            else if(s->tool==2){const auto base=mapping::control_base(z.mesh,float(size_t(point)%size_t(z.mesh.columns))/(z.mesh.columns-1),float(size_t(point)/size_t(z.mesh.columns))/(z.mesh.rows-1));p.x=base.x;p.y=base.y;if(z.mesh.enabled)p=mapping::deform(z.mesh,p);}
+            else if(s->tool==2)p=meshHandle(z,size_t(point),s->curve_axis,tangent);
             const bool deform=s->tool==1||s->tool>=5;const float eps=.0001f;auto px=p,py=p;px.x+=eps;py.y+=eps;
             auto project=[&](mapping::Vertex q){return projectedLocal(z,q,float(s->width),float(s->height),deform);};const auto base=project(p),qx=project(px),qy=project(py);
             const double a=(qx.x()-base.x())/eps,b=(qy.x()-base.x())/eps,c=(qx.y()-base.y())/eps,dd=(qy.y()-base.y())/eps,det=a*dd-b*c;
             if(!std::isfinite(det)||std::abs(det)<1e-8){last=current;return;}
             const QPointF local((dd*delta.x()-b*delta.y())/det,(-c*delta.x()+a*delta.y())/det);
             if(s->tool==1 && movePolygon) movePolygon(s->selected,size_t(point),local);
-            if(s->tool==2 && moveMesh) moveMesh(s->selected,size_t(point),local);
+            if(s->tool==2){if(tangent>=0){if(moveHandle)moveHandle(s->selected,size_t(point),tangent,local);}else if(moveMesh)moveMesh(s->selected,size_t(point),local);}
             if((s->tool==5||s->tool==6)&&moveRegion)moveRegion(s->selected,point,local);
             if(s->tool==0&&moveTransform)moveTransform(s->selected,point,local);
         } else if(s->tool==0 && moveZone) moveZone(s->selected,delta);
@@ -258,6 +264,3 @@ void MapperPreview::keyPressEvent(QKeyEvent *event){if(event->key()==Qt::Key_Spa
 void MapperPreview::keyReleaseEvent(QKeyEvent *event){if(event->key()==Qt::Key_Space){spacePan=false;unsetCursor();event->accept();return;}QWidget::keyReleaseEvent(event);}
 void MapperPreview::focusOutEvent(QFocusEvent *event){spacePan=false;unsetCursor();if(dragging){dragging=false;releaseMouse();if(!panning&&endEdit)endEdit();panning=false;}QWidget::focusOutEvent(event);}
 void MapperPreview::wheelEvent(QWheelEvent *event) { auto s=std::atomic_load(&state); setZoom(s->zoom*(event->angleDelta().y()>0?1.15f:1/1.15f)); event->accept(); }
-
-
-

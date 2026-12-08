@@ -83,4 +83,3 @@ inline std::shared_ptr<Context> create(obs_scene_t *original,obs_source_t *targe
     obs_source_inc_showing(obs_scene_get_source(copy));return context;
 }
 }
-

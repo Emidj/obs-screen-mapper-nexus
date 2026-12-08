@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "editor.hpp"
 #include "../src/source-list.hpp"
+#include "../src/input-graph.hpp"
+#include "../src/visible-region.hpp"
 #include <QApplication>
 #include <QBoxLayout>
 #include <QFormLayout>
@@ -51,8 +53,10 @@ MapperEditor::MapperEditor(obs_source_t *source,QWidget *parent,QString presetDi
     if(presetDirectory.isEmpty())presetDirectory=QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)+"/obs-screen-mapper/presets";
     presetStore=std::make_unique<MapperPresets>(presetDirectory);
     auto *previewSettings=obs_data_create_from_json(obs_data_get_json(settings));obs_data_set_bool(previewSettings,"_mapper_preview_unclipped",true);
+    obs_data_set_string(previewSettings,"_mapper_original_uuid",obs_source_get_uuid(target));
     draft=obs_source_create_private("obs_screen_mapper","Mapper Editor Preview",previewSettings);obs_data_release(previewSettings);
     build();restoreWorkspace();refreshPresets(); refreshSources(); refresh(); publish();
+    auto *inputTimer=new QTimer(this);connect(inputTimer,&QTimer::timeout,this,[this]{refreshInputStatus();});inputTimer->start(1000);
     connect(&timer,&QTimer::timeout,this,[this]{if(auto scene=preview->sceneContext();scene&&obs_source_removed(scene->original)){sceneButton->setChecked(false);status->setText(mapper_i18n::text("La escena de referencia ya no está disponible."));}if(dirty)publish();if(auto scene=preview->sceneContext();scene&&(scene->mapperWidth!=obs_source_get_width(draft)||scene->mapperHeight!=obs_source_get_height(draft)))updateSceneContext();}); timer.start(33);
 }
 MapperEditor::~MapperEditor() { timer.stop(); obs_source_release(draft); obs_data_release(settings); obs_source_release(target); }
@@ -117,6 +121,8 @@ bool MapperEditor::applyPreset(const QByteArray &bytes,const QString &id,QString
     QJsonObject imported;QString name;if(!presetStore->materialize(bytes,imported,name,error))return false;
     // Merge only the portable payload: source UUID and unrelated settings remain current.
     auto current=QJsonDocument::fromJson(QByteArray(json().c_str())).object();
+    QMap<QString,QString> bindings;for(const auto &zone:layout.zones)bindings[QString::fromUtf8(zone.id.c_str())]=QString::fromUtf8(zone.input_uuid.c_str());
+    auto importedZones=imported["zones"].toArray();for(qsizetype i=0;i<importedZones.size();++i){auto zone=importedZones[i].toObject();zone["input_uuid"]=bindings.value(zone["id"].toString());importedZones[i]=zone;}imported["zones"]=importedZones;
     for(auto entry=imported.begin();entry!=imported.end();++entry)current[entry.key()]=entry.value();
     const auto encoded=QJsonDocument(current).toJson(QJsonDocument::Compact);
     change([&]{obs_data_release(settings);settings=obs_data_create_from_json(encoded.constData());layout=mapping::read(settings);selectedIndex=mapping::selection(settings,layout);activePreset=id;restoreWorkspace(false);});
@@ -141,14 +147,12 @@ bool MapperEditor::validInput(const std::string &uuid) {
     if(uuid.empty()) return true;
     auto *candidate=obs_get_source_by_uuid(uuid.c_str());
     if(!candidate) return false;
-    struct Scan { obs_source_t *target; bool cycle; } scan{target,candidate==target};
-    obs_source_enum_full_tree(candidate,[](obs_source_t *,obs_source_t *child,void *opaque){auto *s=static_cast<Scan*>(opaque); if(child==s->target) s->cycle=true;},&scan);
-    const bool valid=!scan.cycle&&!obs_source_removed(candidate)&&(obs_source_get_output_flags(candidate)&OBS_SOURCE_VIDEO);
+    const bool valid=mapper_inputs::safe(candidate,target)&&mapper_inputs::safe(candidate,draft);
     obs_source_release(candidate); return valid;
 }
 void MapperEditor::publish() {
-    sync();auto *previewSettings=obs_data_create_from_json(obs_data_get_json(settings));obs_data_set_bool(previewSettings,"_mapper_preview_unclipped",!preview->sceneContext());obs_source_update(draft,previewSettings);obs_data_release(previewSettings);dirty=false;
-    PreviewState state; state.layout=layout; state.selected=selectedIndex; state.tool=tool;state.point=tool==1?vertexIndex:tool==4?cornerIndex:meshIndex;
+    sync();auto *previewSettings=obs_data_create_from_json(obs_data_get_json(settings));obs_data_set_string(previewSettings,"_mapper_original_uuid",obs_source_get_uuid(target));obs_data_set_bool(previewSettings,"_mapper_preview_unclipped",!preview->sceneContext());obs_source_update(draft,previewSettings);obs_data_release(previewSettings);dirty=false;
+    PreviewState state; state.layout=layout; state.selected=selectedIndex; state.tool=tool;state.curve_axis=curveAxis?curveAxis->currentIndex():0;state.point=tool==1?vertexIndex:tool==4?cornerIndex:meshIndex;
     state.width=uint32_t(obs_data_get_int(settings,"canvas_width")); state.height=uint32_t(obs_data_get_int(settings,"canvas_height"));
     state.grid=checks["showGrid"]->isChecked(); state.zones=checks["showZones"]->isChecked();
     preview->setState(std::move(state));
@@ -156,7 +160,7 @@ void MapperEditor::publish() {
 }
 bool MapperEditor::commitEdit() {
     if(obs_source_removed(target)) { status->setText(mapper_i18n::text("La fuente original se ha eliminado. Cierra el editor sin aplicar.")); return false; }
-    if(!validInput(obs_data_get_string(settings,"input_uuid"))) { status->setText(mapper_i18n::text("La entrada no está disponible o crea una referencia circular.")); return false; }
+    for(const auto &entry:mapper_inputs::desired(layout,obs_data_get_string(settings,"input_uuid"))){auto *source=obs_get_source_by_uuid(entry.first.c_str());const bool cycle=source&&!validInput(entry.first);obs_source_release(source);if(cycle){status->setText(mapper_i18n::text("La entrada no está disponible o crea una referencia circular."));return false;}}
     sync(); obs_source_update(target,settings); return true;
 }
 void MapperEditor::applyEdit(){if(commitEdit())status->setText(mapper_i18n::text("Cambios aplicados en OBS. Puedes seguir editando."));}
@@ -179,6 +183,16 @@ void MapperEditor::refreshSources() {
     const auto uuid=QString::fromUtf8(obs_data_get_string(settings,"input_uuid")); int index=sources->findData(uuid);
     if(index<0) { sources->addItem(mapper_i18n::text("Entrada no disponible"),uuid); index=sources->count()-1; }
     sources->setCurrentIndex(index); loading=previous;refreshSceneChoices();
+    {QSignalBlocker blocked(zoneSources);zoneSources->clear();zoneSources->addItem(mapper_i18n::text("Usar fuente general"),QString());for(int i=1;i<sources->count();++i){zoneSources->addItem(sources->itemText(i),sources->itemData(i));if(sources->itemData(i).toString().startsWith("__mapper_section_"))zoneSources->setItemData(zoneSources->count()-1,0,Qt::UserRole-1);}if(auto *zone=selected()){auto zoneUuid=QString::fromUtf8(zone->input_uuid.c_str());if(zoneSources->findData(zoneUuid)<0)zoneSources->addItem(mapper_i18n::text("Entrada no disponible"),zoneUuid);zoneSources->setCurrentIndex(zoneSources->findData(zoneUuid));}}
+    refreshInputStatus();
+}
+void MapperEditor::refreshInputStatus(){
+    if(!inputStatus)return;
+    QString message;size_t count=0;
+    for(const auto &entry:mapper_inputs::desired(layout,obs_data_get_string(settings,"input_uuid")))if(entry.second){auto *source=obs_get_source_by_uuid(entry.first.c_str());if(source){if(validInput(entry.first))++count;else message=mapper_i18n::text("Referencia circular: la zona queda transparente.");}else message=mapper_i18n::text("Entrada no disponible");obs_source_release(source);}
+    if(count>8)message+=QString("\n")+mapper_i18n::text("Más de 8 fuentes activas: comprueba el rendimiento de OBS.");
+    if(auto *zone=selected();zone&&layout.mode==mapping::Mode::Multisource){auto uuid=mapper_inputs::effective(layout,*zone,obs_data_get_string(settings,"input_uuid"));auto *source=obs_get_source_by_uuid(uuid.c_str());if(source){message=QString::fromUtf8(obs_source_get_name(source))+QString("\n")+message;}obs_source_release(source);}
+    inputStatus->setText(message.trimmed());
 }
 void MapperEditor::refreshSceneChoices(){
     const auto previous=scenePicker->currentData().toString();QSignalBlocker blocked(scenePicker);scenePicker->clear();
@@ -199,9 +213,10 @@ void MapperEditor::updateSceneContext(){
 }
 void MapperEditor::refresh() {
     loading=true;
-    distribution->setCurrentIndex(layout.mode==mapping::Mode::Repeat?1:layout.mode==mapping::Mode::Custom?2:0);
+    distribution->setCurrentIndex(layout.mode==mapping::Mode::Multisource?3:layout.mode==mapping::Mode::Repeat?1:layout.mode==mapping::Mode::Custom?2:0);
     const auto input=QString::fromUtf8(obs_data_get_string(settings,"input_uuid")); sources->setCurrentIndex(std::max(0,sources->findData(input)));
     canvasWidth->setValue(int(obs_data_get_int(settings,"canvas_width"))); canvasHeight->setValue(int(obs_data_get_int(settings,"canvas_height")));
+    antialiasing->setCurrentIndex(layout.antialiasing==2?1:0);
     zones->clear();
     for(size_t i=0;i<layout.zones.size();++i) {
         const auto &zone=layout.zones[i]; auto *item=new QListWidgetItem(text(zone.name),zones);
@@ -211,7 +226,15 @@ void MapperEditor::refresh() {
     if(selectedIndex>=layout.zones.size()) selectedIndex=layout.zones.empty()?0:layout.zones.size()-1;
     zones->setCurrentRow(layout.zones.empty()?-1:int(selectedIndex));
     auto *zone=selected(); tabs->setEnabled(zone!=nullptr); zoneName->setEnabled(zone!=nullptr); checks["visible"]->setEnabled(zone!=nullptr);
+    const bool multisource=layout.mode==mapping::Mode::Multisource;
+    zoneSources->setVisible(multisource);zoneSourceLabel->setVisible(multisource);
+    for(const char *key:{"uvX","uvY","uvW","uvH"}){numbers[key]->setEnabled(!multisource);uvForm->setRowVisible(numbers[key],!multisource);}
+    findChild<QLabel*>("uvHint")->setText(mapper_i18n::text(multisource?"Multisource muestra cada fuente completa. Los recortes Custom UV se conservan.":"Arrastra el centro para encuadrar; el punto exterior cambia la región UV."));
+    if(multisource&&tool==6)tool=0;
+    if(zone){const auto uuid=text(zone->input_uuid);if(zoneSources->findData(uuid)<0)zoneSources->addItem(mapper_i18n::text("Entrada no disponible"),uuid);zoneSources->setCurrentIndex(zoneSources->findData(uuid));}
+    refreshInputStatus();
     if(zone) {
+        if(zone->mask.kind==3&&(!zone->mask.resource||zone->mask.resource->source_path!=zone->mask.path||zone->mask.resource->revision!=zone->mask.revision)){zone->mask.resource=std::make_shared<mapping::MaskResource>(zone->mask.path);zone->mask.resource->revision=zone->mask.revision;std::vector<uint8_t>().swap(zone->mask.resource->image.pixels);}
         for(const auto &field:mapping::transform_fields)numbers[field.key]->setValue(zone->transform.*(field.member)*(field.key[10]=='r'?1:100));
         checks["cornerPin"]->setChecked(zone->transform.pinned);cornerList->setCurrentIndex(int(cornerIndex));numbers["cornerX"]->setValue(zone->transform.corners[cornerIndex].x*100);numbers["cornerY"]->setValue(zone->transform.corners[cornerIndex].y*100);
         zoneName->setText(text(zone->name)); checks["visible"]->setChecked(zone->visible);
@@ -231,6 +254,8 @@ void MapperEditor::refresh() {
         meshPoints->clear(); for(size_t i=0;i<zone->mesh.points.size();++i) meshPoints->addItem(QString(mapper_i18n::text("Fila %1 · columna %2")).arg(i/zone->mesh.columns+1).arg(i%zone->mesh.columns+1));
         meshIndex=zone->mesh.points.empty()?0:std::min(meshIndex,zone->mesh.points.size()-1); meshPoints->setCurrentIndex(int(meshIndex));
         if(!zone->mesh.points.empty()) { numbers["meshX"]->setValue(zone->mesh.points[meshIndex].x*100); numbers["meshY"]->setValue(zone->mesh.points[meshIndex].y*100); }
+        const int axis=curveAxis->currentIndex();const bool curved=meshIndex<zone->mesh.curves.size()&&zone->mesh.curves[meshIndex].enabled[axis];checks["pointCurve"]->setChecked(curved);
+        for(int side=0;side<2;++side){const bool active=mapping::curve_side_active(zone->mesh,meshIndex,axis,side);numbers[side?"curveOutLength":"curveInLength"]->setEnabled(active);numbers[side?"curveOutAngle":"curveInAngle"]->setEnabled(active);mapping::Offset p{};if(curved)p=side?zone->mesh.curves[meshIndex].outgoing[axis]:zone->mesh.curves[meshIndex].incoming[axis];numbers[side?"curveOutLength":"curveInLength"]->setValue(std::hypot(p.x,p.y)*100);numbers[side?"curveOutAngle":"curveInAngle"]->setValue(std::atan2(p.y,p.x)*180/3.141592653589793);}
         maskKind->setCurrentIndex(std::clamp(zone->mask.kind,0,3)); maskPath->setText(text(zone->mask.path));
         checks["luminance"]->setChecked(zone->mask.luminance); checks["invert"]->setChecked(zone->mask.invert);
         numbers["maskStrength"]->setValue(zone->mask.strength*100);numbers["feather"]->setValue(zone->mask.feather*100);
@@ -244,6 +269,8 @@ void MapperEditor::refresh() {
         for(const char *key:{"vertexX","vertexY","vertexU","vertexV"}) numbers[key]->setEnabled(zone->polygon.enabled);
         for(const char *key:{"meshX","meshY","curveH","curveV","radius","strength"}) numbers[key]->setEnabled(zone->mesh.enabled);
         const bool showPolygon=zone->polygon.enabled&&tool==1,showMesh=zone->mesh.enabled&&tool==2;
+        geometryForm->setRowVisible(curveAxis,showMesh);geometryForm->setRowVisible(checks["pointCurve"],showMesh);
+        for(const char *key:{"curveInLength","curveInAngle","curveOutLength","curveOutAngle"})geometryForm->setRowVisible(numbers[key],showMesh&&curved);
         geometryForm->setRowVisible(vertices,showPolygon);geometryForm->setRowVisible(vertexActionRow,showPolygon);
         for(const char *key:{"vertexX","vertexY","vertexU","vertexV"})polygonNumbersForm->setRowVisible(numbers[key],showPolygon);
         for(auto *widget:{static_cast<QWidget*>(columns),static_cast<QWidget*>(rows),static_cast<QWidget*>(checks["smooth"]),static_cast<QWidget*>(checks["wave"]),static_cast<QWidget*>(checks["soft"])})geometryForm->setRowVisible(widget,showMesh);
@@ -262,11 +289,11 @@ void MapperEditor::refresh() {
         status->setText(!workspaceWarning.isEmpty()?workspaceWarning:!presetWarning.isEmpty()?presetWarning:message);
     } else { zoneName->clear(); status->setText(mapper_i18n::text("Sin zonas · añade una para comenzar.")); }
     undoButton->setEnabled(!undo.empty()); redoButton->setEnabled(!redo.empty()); loading=false;
-    PreviewState state; state.layout=layout; state.selected=selectedIndex;state.tool=tool;state.point=tool==1?vertexIndex:tool==4?cornerIndex:meshIndex;state.width=uint32_t(canvasWidth->value());state.height=uint32_t(canvasHeight->value());
+    PreviewState state; state.layout=layout; state.selected=selectedIndex;state.tool=tool;state.curve_axis=curveAxis?curveAxis->currentIndex():0;state.point=tool==1?vertexIndex:tool==4?cornerIndex:meshIndex;state.width=uint32_t(canvasWidth->value());state.height=uint32_t(canvasHeight->value());
     state.grid=checks["showGrid"]->isChecked();state.zones=checks["showZones"]->isChecked(); preview->setState(std::move(state));
 }
 void MapperEditor::activateTool(int value,bool enable) {
-    tool=value;if(value==1||value==2)shapeTool=value;
+    tool=value==6&&layout.mode==mapping::Mode::Multisource?0:value;if(value==1||value==2)shapeTool=value;
     const bool previous=loading;loading=true;
     if(value!=3)tabs->setCurrentIndex(value==1||value==2?1:value==5?2:value==6?3:0);
     for(int i=0;i<5;++i)if(auto *b=findChild<QPushButton*>(QString("tool%1").arg(i)))b->setChecked(i==value);
@@ -311,9 +338,9 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     auto *sourceGroup=group(mapper_i18n::text("1. FUENTE Y DISTRIBUCIÓN"),leftLayout); auto *sourceLayout=new QVBoxLayout(sourceGroup);
     sourceLayout->addWidget(new QLabel(mapper_i18n::text("Fuente OBS existente")));sources=new QComboBox;sources->setObjectName("inputSource");sourceLayout->addWidget(sources);
     auto *reload=new QPushButton(mapper_i18n::text("Actualizar fuentes"));sourceLayout->addWidget(reload);connect(reload,&QPushButton::clicked,this,&MapperEditor::refreshSources);
-    distribution=new QComboBox;distribution->setObjectName("distribution");distribution->addItems({mapper_i18n::text("Split"),mapper_i18n::text("Repeat"),mapper_i18n::text("Custom UV")});sourceLayout->addWidget(distribution);
+    distribution=new QComboBox;distribution->setObjectName("distribution");distribution->addItems({mapper_i18n::text("Split"),mapper_i18n::text("Repeat"),mapper_i18n::text("Custom UV"),QStringLiteral("Multisource")});sourceLayout->addWidget(distribution);
     connect(sources,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){if(loading||index<0)return;const auto uuid=utf8(sources->itemData(index).toString());if(!validInput(uuid)){refresh();status->setText(mapper_i18n::text("Esta entrada crea un ciclo o no está disponible."));return;}change([&]{obs_data_set_string(settings,"input_uuid",uuid.c_str());});});
-    connect(distribution,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){change([&]{layout.mode=index==1?mapping::Mode::Repeat:index==2?mapping::Mode::Custom:mapping::Mode::Split;obs_data_set_string(settings,"distribution",index==1?"repeat":index==2?"custom":"split");});});
+    connect(distribution,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){change([&]{layout.mode=index==3?mapping::Mode::Multisource:index==1?mapping::Mode::Repeat:index==2?mapping::Mode::Custom:mapping::Mode::Split;});});
     auto *zoneGroup=group(mapper_i18n::text("2. ZONAS"),leftLayout);auto *zoneLayout=new QVBoxLayout(zoneGroup);auto *actions=new QHBoxLayout;
     connect(button(mapper_i18n::text("＋ Añadir"),"addZone",actions),&QPushButton::clicked,this,[this]{zoneAction("add");});connect(button(mapper_i18n::text("Duplicar"),"duplicateZone",actions),&QPushButton::clicked,this,[this]{zoneAction("duplicate");});connect(button(mapper_i18n::text("Eliminar"),"deleteZone",actions),&QPushButton::clicked,this,[this]{zoneAction("delete");});zoneLayout->addLayout(actions);
     zones=new QListWidget;zones->setObjectName("zoneList");zones->setDragDropMode(QAbstractItemView::InternalMove);zoneLayout->addWidget(zones,1);
@@ -332,18 +359,16 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     connect(sceneButton,&QPushButton::toggled,this,[this](bool enabled){scenePicker->setVisible(enabled);refreshSceneButton->setVisible(enabled);if(enabled){isolatedView=preview->viewState();updateSceneContext();}else{preview->setSceneContext({});preview->restoreView(isolatedView.zoom,isolatedView.pan);publish();refresh();}});
     connect(scenePicker,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{if(sceneButton->isChecked())updateSceneContext();});connect(refreshSceneButton,&QPushButton::clicked,this,&MapperEditor::refreshSceneChoices);
     preview->selectZone=[this](size_t index){select(index);};preview->beginEdit=[this]{beginGesture();};preview->endEdit=[this]{endGesture();};
-    preview->selectPoint=[this](size_t index){if(tool==1)vertexIndex=index;else if(tool==4)cornerIndex=index;else if(tool==2)meshIndex=index;refresh();};
+    preview->selectPoint=[this](size_t index){if(tool==1)vertexIndex=index;else if(tool==4)cornerIndex=index;else if(tool==2){meshIndex=index;if(auto *z=selected()){const auto &m=z->mesh;const int x=int(index%size_t(m.columns)),y=int(index/size_t(m.columns));if((x==0||x==m.columns-1)&&y>0&&y<m.rows-1)curveAxis->setCurrentIndex(1);else if((y==0||y==m.rows-1)&&x>0&&x<m.columns-1)curveAxis->setCurrentIndex(0);}}refresh();};
     preview->moveTransform=[this](size_t index,int point,QPointF delta){change([&]{auto &t=layout.zones[index].transform;const double x=(point==0?1:.5)-t.pivot_x,y=(point==0?1:-.12)-t.pivot_y;if(!point){const double length=x*x+y*y;if(length>1e-8)t.scale=std::clamp(float(t.scale*(1+(delta.x()*x+delta.y()*y)/length)),.001f,10.f);}else{const double angle=(std::atan2(y+delta.y(),x+delta.x())-std::atan2(y,x))*180/3.141592653589793;t.rz=float(std::remainder(t.rz+angle,360));}},false);};
     preview->moveRegion=[this](size_t index,int point,QPointF delta){change([&]{auto &z=layout.zones[index];const float dx=float(delta.x()),dy=float(delta.y());if(tool==5){auto &m=z.mask;if(!point){m.center_x=std::clamp(m.center_x+dx,0.f,1.f);m.center_y=std::clamp(m.center_y+dy,0.f,1.f);}else if(m.kind==1){const float denominator=m.width*m.width+m.height*m.height;if(denominator>1e-8f)m.radius=std::clamp(m.radius+(dx*m.width+dy*m.height)/denominator,0.f,1.f);}else{m.width=std::clamp(m.width+dx*2,0.f,1.f);m.height=std::clamp(m.height+dy*2,0.f,1.f);}}else if(tool==6){layout.mode=mapping::Mode::Custom;obs_data_set_string(settings,"distribution","custom");auto &u=z.uv;if(!point){u.x=std::clamp(u.x-dx*u.w,0.f,1.f-u.w);u.y=std::clamp(u.y-dy*u.h,0.f,1.f-u.h);}else{u.w=std::clamp(u.w+dx,0.f,1.f-u.x);u.h=std::clamp(u.h+dy,0.f,1.f-u.y);}}},false);};
     preview->moveZone=[this](size_t index,QPointF delta){change([&]{auto &z=layout.zones[index];const auto h=mapping::homography(z.transform);const auto p=mapping::project(z.transform,z.destination.x,z.destination.y,z.destination.w,z.destination.h,.5f,.5f,float(canvasWidth->value()),float(canvasHeight->value()));const float camera=p.w/(h.g*.5f+h.h*.5f+1);if(p.visible){z.transform.x=std::clamp(z.transform.x+float(delta.x())*camera,-10.0f,10.0f);z.transform.y=std::clamp(z.transform.y+float(delta.y())*camera,-10.0f,10.0f);}},false);};
     preview->moveMesh=[this](size_t index,size_t point,QPointF delta){change([&]{meshIndex=point;mapping::move_control(layout.zones[index].mesh,point,float(delta.x()),float(delta.y()));},false);};
+    preview->moveHandle=[this](size_t index,size_t point,int side,QPointF delta){change([&]{auto &mesh=layout.zones[index].mesh;const int axis=curveAxis->currentIndex();mapping::enable_curve(mesh,point,axis,true);auto &p=side?mesh.curves[point].outgoing[axis]:mesh.curves[point].incoming[axis];p.x+=float(delta.x());p.y+=float(delta.y());const float length=std::hypot(p.x,p.y);if(length>2){p.x*=2/length;p.y*=2/length;}},false);};
     preview->movePolygon=[this](size_t index,size_t point,QPointF delta){change([&]{auto &z=layout.zones[index];vertexIndex=point;auto &p=z.polygon.vertices[point];
         float dx=float(delta.x()),dy=float(delta.y());
         p.x=mapping::bounded(p.x+dx);p.y=mapping::bounded(p.y+dy);mapping::compile_polygon(z.polygon);},false);};
-    preview->moveCorner=[this](size_t index,size_t point,QPointF delta){change([&]{auto &z=layout.zones[index];auto t=z.transform;const float u=point==1||point==2?1.0f:0,v=point>=2?1.0f:0,eps=.0001f;
-        auto sample=[&](const mapping::Transform &q){return mapping::project(q,z.destination.x,z.destination.y,z.destination.w,z.destination.h,u,v,float(canvasWidth->value()),float(canvasHeight->value()));};
-        const auto base=sample(t);auto tx=t,ty=t;tx.corners[point].x+=eps;ty.corners[point].y+=eps;const auto px=sample(tx),py=sample(ty);const float a=(px.x-base.x)/eps,b=(py.x-base.x)/eps,c=(px.y-base.y)/eps,d=(py.y-base.y)/eps,det=a*d-b*c;
-        if(base.visible&&px.visible&&py.visible&&std::abs(det)>1e-7f){t.corners[point].x=std::clamp(t.corners[point].x+float((d*delta.x()-b*delta.y())/det),-4.0f,4.0f);t.corners[point].y=std::clamp(t.corners[point].y+float((-c*delta.x()+a*delta.y())/det),-4.0f,4.0f);if(mapping::valid_transform(t))z.transform=t;}},false);};
+    preview->moveCorner=[this](size_t index,size_t point,QPointF delta){change([&]{mapping::move_visible_corner(layout.zones[index],point,float(delta.x()),float(delta.y()),float(canvasWidth->value()),float(canvasHeight->value()));},false);};
     auto *hand=button(mapper_i18n::text("Mover lienzo"),"tool3",viewBar);hand->setText(QString::fromUtf8("✋"));hand->setMaximumWidth(38);hand->setCheckable(true);hand->setToolTip(mapper_i18n::text("Espacio + arrastrar para mover el lienzo"));
     connect(hand,&QPushButton::clicked,this,[this](bool value){activateTool(value?3:tabs->currentIndex()==0?0:tabs->currentIndex()==1?shapeTool:tabs->currentIndex()==2?5:6);});
     auto *viewButton=new QToolButton;viewButton->setText(mapper_i18n::text("Vista"));viewButton->setObjectName("viewMenu");viewButton->setPopupMode(QToolButton::InstantPopup);auto *viewMenu=new QMenu(viewButton);viewButton->setMenu(viewMenu);viewBar->addWidget(viewButton);
@@ -361,6 +386,10 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     connect(checks["visible"],&QCheckBox::toggled,this,[this](bool value){if(selected())change([&]{selected()->visible=value;});});
     tabs=new QTabWidget;tabs->setObjectName("zoneTabs");rightLayout->addWidget(tabs,1);QFormLayout *geometry,*mask,*uv,*transform;
     scrollPage(tabs,mapper_i18n::text("Posición"),transform);scrollPage(tabs,mapper_i18n::text("Forma"),geometry);scrollPage(tabs,mapper_i18n::text("Máscara"),mask);scrollPage(tabs,mapper_i18n::text("Vídeo / UV"),uv);
+    uvForm=uv;
+    zoneSources=new QComboBox;zoneSources->setObjectName("zoneSources");zoneSourceLabel=new QLabel(mapper_i18n::text("Fuente de esta zona"));uv->addRow(zoneSourceLabel,zoneSources);
+    inputStatus=new QLabel;inputStatus->setObjectName("zoneInputStatus");inputStatus->setWordWrap(true);uv->addRow(inputStatus);
+    connect(zoneSources,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){if(loading||index<0||!selected())return;const auto uuid=utf8(zoneSources->itemData(index).toString());if(!validInput(uuid)){refresh();inputStatus->setText(mapper_i18n::text("Referencia circular: la zona queda transparente."));return;}change([&]{selected()->input_uuid=uuid;});});
     auto fold=[&](QFormLayout *parent,const char *label,const char *name,bool attach=true){auto *toggle=new QPushButton(mapper_i18n::text(label));toggle->setObjectName(name);toggle->setCheckable(true);if(attach)parent->addRow(toggle);else toggle->setParent(parent->parentWidget());auto *body=new QWidget;body->setObjectName(QString(name)+"Body");auto *form=new QFormLayout(body);form->setContentsMargins(0,4,0,4);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);if(attach)parent->addRow(body);else body->setParent(parent->parentWidget());body->hide();connect(toggle,&QPushButton::toggled,body,&QWidget::setVisible);return form;};
     auto *perspective=fold(transform,"Perspectiva","perspectiveSection",false);auto *advanced=fold(transform,"Avanzado","transformAdvanced",false);
     auto *shapeButtons=new QHBoxLayout;for(int i:{1,2}){auto *b=button(mapper_i18n::text(i==1?"Polígono":"Editar malla"),("tool"+std::to_string(i)).c_str(),shapeButtons);b->setCheckable(true);connect(b,&QPushButton::clicked,this,[this,i]{activateTool(i,true);});}geometry->addRow(shapeButtons);
@@ -398,6 +427,9 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     sliderRow("curveH",mapper_i18n::text("Curvatura horizontal"),-50,50);sliderRow("curveV",mapper_i18n::text("Curvatura vertical"),-50,50);
     geometry->addRow(check("soft",mapper_i18n::text("Selección suave")));sliderRow("radius",mapper_i18n::text("Radio"),0,150);sliderRow("strength",mapper_i18n::text("Fuerza"),0,100);
     meshNumbersForm=fold(geometry,"Coordenadas de malla","meshAdvanced");
+    curveAxis=new QComboBox;curveAxis->setObjectName("curveAxis");curveAxis->addItems({mapper_i18n::text("Horizontal"),mapper_i18n::text("Vertical")});geometry->addRow(mapper_i18n::text("Eje de curva"),curveAxis);connect(curveAxis,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{if(!loading)refresh();});
+    geometry->addRow(check("pointCurve",mapper_i18n::text("Curva del punto seleccionado")));connect(checks["pointCurve"],&QCheckBox::toggled,this,[this](bool value){if(!loading&&selected())change([&]{mapping::enable_curve(selected()->mesh,meshIndex,curveAxis->currentIndex(),value);});});
+    for(int side=0;side<2;++side){const auto length=side?"curveOutLength":"curveInLength",angle=side?"curveOutAngle":"curveInAngle";geometry->addRow(mapper_i18n::text(side?"Longitud de salida":"Longitud de entrada"),number(length,0,200,.5));auto *spin=number(angle,-360,360,1);spin->setSuffix(QString::fromUtf8("°"));geometry->addRow(mapper_i18n::text(side?"Ángulo de salida":"Ángulo de entrada"),spin);for(const char *key:{length,angle})connect(numbers[key],qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this,side,length,angle]{if(loading||!selected()||!checks["pointCurve"]->isChecked())return;change([&]{auto &mesh=selected()->mesh;const int axis=curveAxis->currentIndex();mapping::enable_curve(mesh,meshIndex,axis,true);const double rad=numbers[angle]->value()*3.141592653589793/180,len=numbers[length]->value()/100;auto &p=side?mesh.curves[meshIndex].outgoing[axis]:mesh.curves[meshIndex].incoming[axis];p={float(std::cos(rad)*len),float(std::sin(rad)*len)};});});}
     meshPoints=new QComboBox;meshPoints->setObjectName("meshPoint");meshNumbersForm->addRow(mapper_i18n::text("Punto de malla"),meshPoints);connect(meshPoints,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){if(!loading&&index>=0){meshIndex=size_t(index);refresh();}});
     meshNumbersForm->addRow(mapper_i18n::text("Desplazamiento X"),number("meshX",-100,100));meshNumbersForm->addRow(mapper_i18n::text("Desplazamiento Y"),number("meshY",-100,100));
     for(const char *key:{"smooth","wave","soft"})connect(checks[key],&QCheckBox::toggled,this,[this,key](bool value){if(selected())change([&]{auto &m=selected()->mesh;if(std::string(key)=="smooth")m.smooth=value;else if(std::string(key)=="wave")m.wave=value;else m.soft=value;});});
@@ -412,7 +444,7 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     connect(fitMesh,&QPushButton::clicked,this,[this]{if(!selected())return;auto candidate=selected()->mesh;const auto &m=selected()->mask;
         if((m.kind!=1&&m.kind!=2)||m.invert||m.strength<1){status->setText(mapper_i18n::text("Usa un rectángulo o una elipse sin invertir, con intensidad del 100 %."));return;}
         if((!candidate.enabled&&(candidate.horizontal!=0||candidate.vertical!=0))||std::any_of(candidate.points.begin(),candidate.points.end(),[](const mapping::Offset &p){return p.x!=0||p.y!=0;})){status->setText(mapper_i18n::text("La malla ya tiene puntos desplazados. Deshaz esos cambios o restablece la malla antes de adaptarla."));return;}
-        candidate.domain=m.kind;candidate.center_x=m.center_x;candidate.center_y=m.center_y;candidate.axis_x=m.width*(m.kind==1?m.radius:.5f);candidate.axis_y=m.height*(m.kind==1?m.radius:.5f);candidate.enabled=true;
+        candidate.domain=m.kind;candidate.center_x=m.center_x;candidate.center_y=m.center_y;candidate.axis_x=m.width*(m.kind==1?m.radius:.5f);candidate.axis_y=m.height*(m.kind==1?m.radius:.5f);candidate.enabled=true;candidate.smooth=false;
         if(candidate.axis_x<.000001f||candidate.axis_y<.000001f||!mapping::validate_mesh(candidate)){status->setText(mapper_i18n::text("La máscara debe tener un tamaño mayor que cero."));return;}
         change([&]{selected()->mesh=candidate;});activateTool(2);status->setText(mapper_i18n::text("Malla adaptada. El vídeo conserva su encuadre; mueve los puntos para deformarlo."));
     });
@@ -426,14 +458,14 @@ QLabel#muted{color:#a1bed2;} QLabel#title{font-size:25px;font-weight:700;} QLabe
     for(const auto &field:{std::pair<const char *,const char *>{"uvX",mapper_i18n::text("Región X")},{"uvY",mapper_i18n::text("Región Y")},{"uvW",mapper_i18n::text("Ancho UV")},{"uvH",mapper_i18n::text("Alto UV")}})uv->addRow(field.second,number(field.first,0,100));
     for(const char *key:{"uvX","uvY","uvW","uvH"})connect(numbers[key],qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this]{if(loading||!selected())return;change([&]{layout.mode=mapping::Mode::Custom;obs_data_set_string(settings,"distribution","custom");selected()->uv=mapping::sanitize({float(numbers["uvX"]->value()/100),float(numbers["uvY"]->value()/100),float(numbers["uvW"]->value()/100),float(numbers["uvH"]->value()/100)});});});
     auto *maskHint=new QLabel(mapper_i18n::text("Arrastra el centro para mover; el punto exterior cambia el tamaño."));maskHint->setWordWrap(true);mask->insertRow(0,maskHint);
-    auto *uvHint=new QLabel(mapper_i18n::text("Arrastra el centro para encuadrar; el punto exterior cambia la región UV."));uvHint->setWordWrap(true);uv->insertRow(0,uvHint);
+    auto *uvHint=new QLabel(mapper_i18n::text("Arrastra el centro para encuadrar; el punto exterior cambia la región UV."));uvHint->setObjectName("uvHint");uvHint->setWordWrap(true);uv->insertRow(0,uvHint);
     const char *basicKeys[]={"transform_x","transform_y","dstW","dstH","transform_rz","transform_scale"};
     const char *basicLabels[]={"Posición X","Posición Y","Ancho","Alto","Rotación Z","Escala"};
     for(int i=0;i<6;++i)transform->addRow(mapper_i18n::text(basicLabels[i]),numbers[basicKeys[i]]);
     for(const char *name:{"perspectiveSection","transformAdvanced"}){transform->addRow(findChild<QPushButton*>(name));transform->addRow(findChild<QWidget*>(QString(name)+"Body"));}
     transform->addRow(resetTransform);
-    auto *resetZone=new QPushButton(mapper_i18n::text("Restablecer zona"));resetZone->setObjectName("resetZone");rightLayout->addWidget(resetZone);connect(resetZone,&QPushButton::clicked,this,[this]{if(selected())change([&]{auto old=*selected();*selected()=mapping::Zone{};selected()->id=old.id;selected()->name=old.name;selected()->destination=old.destination;});});split->addWidget(right);split->setSizes({280,820,340});
-    auto *bottom=new QHBoxLayout;bottom->addWidget(new QLabel(mapper_i18n::text("4. LIENZO Y SALIDA")));canvasWidth=new QSpinBox;canvasHeight=new QSpinBox;canvasWidth->setObjectName("canvasWidth");canvasHeight->setObjectName("canvasHeight");for(auto *spin:{canvasWidth,canvasHeight}){spin->setRange(16,16384);spin->setKeyboardTracking(false);bottom->addWidget(spin);}bottom->addWidget(new QLabel(mapper_i18n::text("Fondo transparente · preview en vivo")));bottom->addStretch();
+    auto *resetZone=new QPushButton(mapper_i18n::text("Restablecer zona"));resetZone->setObjectName("resetZone");rightLayout->addWidget(resetZone);connect(resetZone,&QPushButton::clicked,this,[this]{if(selected())change([&]{auto old=*selected();*selected()=mapping::Zone{};selected()->id=old.id;selected()->name=old.name;selected()->destination=old.destination;selected()->input_uuid=old.input_uuid;});});split->addWidget(right);split->setSizes({280,820,340});
+    auto *bottom=new QHBoxLayout;antialiasing=new QComboBox;antialiasing->setObjectName("outputAntialiasing");antialiasing->addItem(mapper_i18n::text("Sin antialiasing"));antialiasing->addItem(mapper_i18n::text("Antialiasing 2×"));antialiasing->setToolTip(mapper_i18n::text("Suaviza la salida con supermuestreo GPU. Aumenta el uso de memoria."));bottom->addWidget(antialiasing);connect(antialiasing,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int value){change([&]{layout.antialiasing=value==1?2:1;});});bottom->addWidget(new QLabel(mapper_i18n::text("4. LIENZO Y SALIDA")));canvasWidth=new QSpinBox;canvasHeight=new QSpinBox;canvasWidth->setObjectName("canvasWidth");canvasHeight->setObjectName("canvasHeight");for(auto *spin:{canvasWidth,canvasHeight}){spin->setRange(16,16384);spin->setKeyboardTracking(false);bottom->addWidget(spin);}bottom->addWidget(new QLabel(mapper_i18n::text("Fondo transparente · preview en vivo")));bottom->addStretch();
     connect(canvasWidth,qOverload<int>(&QSpinBox::valueChanged),this,[this](int value){change([&]{obs_data_set_int(settings,"canvas_width",value);});});connect(canvasHeight,qOverload<int>(&QSpinBox::valueChanged),this,[this](int value){change([&]{obs_data_set_int(settings,"canvas_height",value);});});
     connect(button(mapper_i18n::text("Cancelar"),"cancelEditor",bottom),&QPushButton::clicked,this,&QDialog::reject);connect(button(mapper_i18n::text("Aplicar"),"applyEditor",bottom),&QPushButton::clicked,this,&MapperEditor::applyEdit);connect(button(mapper_i18n::text("Aceptar"),"acceptEditor",bottom),&QPushButton::clicked,this,&MapperEditor::acceptEdit);root->addLayout(bottom);
     auto *footer=new QHBoxLayout;status=new QLabel;status->setObjectName("editorStatus");status->setWordWrap(true);footer->addWidget(status,1);auto *credit=new QLabel("a plugin from <a style='color:#1ebcff' href='https://discord.gg/dhcqZPDYh'>DjEmiMas</a>");credit->setOpenExternalLinks(true);footer->addWidget(credit);root->addLayout(footer);
@@ -448,22 +480,3 @@ extern "C" __declspec(dllexport) void mapper_open_editor_v2(obs_source_t *source
     if(!QApplication::instance() || !source) return;
     MapperEditor dialog(source,QApplication::activeWindow(),QString::fromUtf8(directory?directory:"")); dialog.exec();
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

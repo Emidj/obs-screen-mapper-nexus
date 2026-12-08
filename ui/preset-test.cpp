@@ -79,5 +79,12 @@ int main(int argc,char **argv) {
     check(migrated.zones[0].mask.width==1&&migrated.zones[0].mask.height==1&&migrated.zones[0].mask.radius==.5f&&migrated.zones[0].mask.center_x==.5f,"older presets default to the original full-zone mask shape");
     check(!mapping::transformed(migrated.zones[0].transform)&&migrated.zones[0].transform.scale==1&&!migrated.zones[0].transform.pinned,"older presets retain identity transformation");
     legacyConfig["zones"]=QJsonArray{};legacy["settings"]=legacyConfig;check(migration.materialize(QJsonDocument(legacy).toJson(),config,name,error)&&config.value("zones").toArray().isEmpty(),"empty zone layout survives portable preset import");
+    auto *multiSettings=obs_data_create();obs_data_set_int(multiSettings,"canvas_width",1920);obs_data_set_int(multiSettings,"canvas_height",1080);
+    mapping::Layout multisource;multisource.mode=mapping::Mode::Multisource;mapping::Zone multiZone;multiZone.id="multi";multiZone.name="Multi";multiZone.input_uuid="private-nested-source";multisource.zones.push_back(multiZone);mapping::write(multiSettings,multisource);
+    auto multiPacked=MapperPresets::encode(multiSettings,"Multisource",error);obs_data_release(multiSettings);check(!multiPacked.isEmpty()&&!multiPacked.contains("private-nested-source"),"Multisource preset export strips per-zone UUID");
+    QJsonObject multiDocument;check(MapperPresets::validate(multiPacked,multiDocument,error),"schema 8 Multisource preset validates");
+    auto injected=multiDocument["settings"].toObject();auto injectedZones=injected["zones"].toArray();auto firstZone=injectedZones[0].toObject();firstZone["input_uuid"]="injected-private-source";injectedZones[0]=firstZone;injected["zones"]=injectedZones;injected["zone_input_uuid"]="injected-editor-source";multiDocument["settings"]=injected;
+    QJsonObject clean;check(MapperPresets::validate(QJsonDocument(multiDocument).toJson(),clean,error)&&!QJsonDocument(clean).toJson().contains("injected-"),"preset import strips malicious nested and editor bindings");
+    injected["mapping_schema"]=7;multiDocument["settings"]=injected;check(!MapperPresets::validate(QJsonDocument(multiDocument).toJson(),clean,error),"Multisource requires new schema rather than claiming legacy compatibility");
     obs_data_release(settings);std::puts("PASS: portable preset and persistence validation complete");return 0;
 }

@@ -22,7 +22,8 @@ internal static class InstallerUiChecks {
                 form.Show();Application.DoEvents();form.PerformLayout();
                 var controls=Descendants(form).ToArray();
                 Check(!controls.OfType<ComboBox>().Any(),"no language selector");
-                Check(form.Text=="OBS Screen Mapper — 1.0","official version title");
+                Check(form.Text=="OBS Screen Mapper — 1.1","official version title");
+                Check(controls.OfType<Label>().Any(l=>l.Text.Contains("Multisource")),"Multisource shown in installer features");
                 foreach(var item in new[]{new[]{"installUpdate","Instalar / actualizar"},new[]{"closeInstaller","Cerrar"},new[]{"uninstall","Desinstalar"}}){
                     var button=controls.OfType<Button>().Single(b=>b.Name==item[0]);
                     Check(button.Text==InstallerLanguage.T(item[1]),"localized action "+item[0]);

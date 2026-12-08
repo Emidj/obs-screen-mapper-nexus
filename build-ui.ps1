@@ -1,7 +1,7 @@
 param(
  [string]$CMake='C:\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe',
- [string]$Qt='C:/SDK/obs-deps-qt6-2025-07-11-x64',
- [string]$ObsSdk='C:/SDK/obs-studio-32.2.2',
+ [string]$Qt='C:\SDK\obs-deps-qt6-2025-07-11-x64',
+ [string]$ObsSdk='C:\SDK\obs-studio-32.2.2',
  [string]$ObsInstall='C:\Program Files\obs-studio'
 )
 $ErrorActionPreference='Stop'

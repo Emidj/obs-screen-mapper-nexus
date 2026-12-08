@@ -133,4 +133,3 @@ inline MaskImage load_mask_image(const std::string &path)
     return {0,0,{},mapper_i18n::text("Formato de máscara no admitido. Usa PNG o SVG.")};
 }
 }
-

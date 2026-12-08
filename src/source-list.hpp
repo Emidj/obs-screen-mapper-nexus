@@ -37,4 +37,3 @@ inline std::vector<Entry> collect(obs_source_t *self) {
 }
 inline const char *label(int category){return category==0?"Fuentes":category==1?"Grupos":"Escenas";}
 }
-

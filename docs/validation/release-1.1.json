@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-08",
+  "version": "1.1",
+  "revision": "mesh silhouette and connected tangent correction",
+  "passed": true,
+  "scope": "native compilation, isolated libobs D3D11/Qt and installation tests; habitual OBS untouched",
+  "reproduction": {
+    "previous_cropped_corners": 0,
+    "fixed_cropped_corners": 4,
+    "total": 4,
+    "previous_probe": "build/corner-regression-old.log",
+    "fixed_probe": "build/corner-regression-fixed.log"
+  },
+  "tests": {
+    "lifecycle": 312,
+    "gpu_obs33_0_3": 382,
+    "gpu_obs32_2_2": 382,
+    "mesh": 28,
+    "polygon": 13,
+    "mask": 15,
+    "editor": 234,
+    "presets": 52,
+    "locales": 236,
+    "installer": {
+      "checks": 42,
+      "passed": true,
+      "installer_sha256": "00BB564309040F9FAAFAD016B1F403B67C04C4D541ED4BF123B3D6D23CC79AF9",
+      "language": "spanish",
+      "directory": "<project>\\build\\installer\\tests-ec7f6953b3174531923bda3b56fe3c97",
+      "scope": "isolated installer fixture; no real OBS installation or rendering"
+    },
+    "same_version_upgrade": {
+      "passed": true,
+      "from": "1.1",
+      "to": "1.1",
+      "registered_upgrade": true,
+      "both_original_dlls_backed_up": true,
+      "personal_preset_preserved": true,
+      "uninstall": true,
+      "directory": "<project>\\build\\installer\\upgrade-fe5a2fcfed6247ddb97724214891fe8d",
+      "scope": "isolated registered installation; no real OBS launch"
+    },
+    "runtime_hash_match": true,
+    "embedded_engine_hash_match": true
+  },
+  "fixes": [
+    "Rectangular adapted grid triangulation follows mask corners and control rows/columns",
+    "Combined polygon clipping retains UV coordinates",
+    "Unconnected endpoint tangents hidden and corresponding numeric controls disabled",
+    "Boundary point selection proposes horizontal or vertical axis",
+    "Tangent dragging retains manually selected axis"
+  ],
+  "dll_sha256": {
+    "obs-screen-mapper-ui.dll": "164DF56C15C7F0176EBDE3DBCCC05012755943C9ACC5FADDD6558A60FB109820",
+    "obs-screen-mapper.dll": "33153107A24D2D0551853D7DBEB35E628F2E0BD2B9130D9A056AAA6CA57243F5"
+  },
+  "installer_sha256": "92329A7A21BAE42DA5BD800FFC164CEEACC471F2069C5E78CD0059173A8F3E6F",
+  "previous_installer_sha256": "7BD460B9541A5C27846E970BAA50D6054EBFBF7276B97323AFD7E73621DC109D",
+  "limits": [
+    "No prolonged session in user OBS or streaming test",
+    "Exact aligned-domain regression covers rectangular crops; elliptical tessellation remains approximate",
+    "Extreme deformations that invert triangles remain rejected",
+    "Antialiasing can blend a fractional pixel at a visible edge"
+  ]
+}

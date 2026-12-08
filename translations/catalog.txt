@@ -322,3 +322,23 @@ La malla ya tiene puntos desplazados. Deshaz esos cambios o restablece la malla 
 La máscara debe tener un tamaño mayor que cero.|The mask must have a nonzero size.|Die Maske muss eine Größe größer null haben.|Le masque doit avoir une taille supérieure à zéro.|La maschera deve avere dimensioni maggiori di zero.
 Malla adaptada. El vídeo conserva su encuadre; mueve los puntos para deformarlo.|Mesh adapted. The video keeps its framing; move the points to warp it.|Netz angepasst. Der Videoausschnitt bleibt erhalten; Punkte zum Verformen verschieben.|Maillage adapté. La vidéo conserve son cadrage ; déplacez les points pour la déformer.|Griglia adattata. Il video mantiene l'inquadratura; sposta i punti per deformarlo.
  · Los filtros de escena y grupo se omiten solo en esta vista; la salida de OBS los conserva.| · Scene and group filters are omitted only in this view; OBS output keeps them.| · Szenen- und Gruppenfilter werden nur in dieser Ansicht ausgelassen; die OBS-Ausgabe behält sie bei.| · Les filtres de scène et de groupe sont omis uniquement dans cette vue ; la sortie OBS les conserve.| · I filtri di scena e gruppo vengono omessi solo in questa vista; OBS li mantiene in uscita.
+Fuente de esta zona|Source for this zone|Quelle dieser Zone|Source de cette zone|Sorgente di questa zona
+Usar fuente general|Use main source|Hauptquelle verwenden|Utiliser la source principale|Usa sorgente principale
+Referencia circular: la zona queda transparente.|Circular reference: the zone remains transparent.|Zirkelbezug: Die Zone bleibt transparent.|Référence circulaire : la zone reste transparente.|Riferimento circolare: la zona rimane trasparente.
+Más de 8 fuentes activas: comprueba el rendimiento de OBS.|More than 8 active sources: check OBS performance.|Mehr als 8 aktive Quellen: OBS-Leistung prüfen.|Plus de 8 sources actives : vérifiez les performances OBS.|Più di 8 sorgenti attive: controlla le prestazioni di OBS.
+Multisource muestra cada fuente completa. Los recortes Custom UV se conservan.|Multisource shows each source in full. Custom UV crops are preserved.|Multisource zeigt jede Quelle vollständig. Custom-UV-Ausschnitte bleiben erhalten.|Multisource affiche chaque source entière. Les recadrages Custom UV sont conservés.|Multisource mostra ogni sorgente completa. I ritagli Custom UV vengono conservati.
+Tiradores de curva no válidos.|Invalid curve handles.|Ungültige Kurvengriffe.|Poignées de courbe invalides.|Maniglie di curva non valide.
+Antialiasing no válido.|Invalid antialiasing.|Ungültiges Antialiasing.|Anticrénelage invalide.|Antialiasing non valido.
+Antialiasing de bordes|Edge antialiasing|Kantenglättung|Anticrénelage des bords|Antialiasing dei bordi
+Sin antialiasing|No antialiasing|Ohne Kantenglättung|Sans anticrénelage|Senza antialiasing
+Antialiasing 2×|2× antialiasing|2× Kantenglättung|Anticrénelage 2×|Antialiasing 2×
+Suaviza la salida con supermuestreo GPU. Aumenta el uso de memoria.|Smooths output using GPU supersampling. Increases memory use.|Glättet die Ausgabe mit GPU-Supersampling. Erhöht den Speicherbedarf.|Lisse la sortie par suréchantillonnage GPU. Augmente la mémoire utilisée.|Smussa l’uscita con supersampling GPU. Aumenta l’uso di memoria.
+Eje de curva|Curve axis|Kurvenachse|Axe de courbe|Asse della curva
+Curva del punto seleccionado|Selected point curve|Kurve des gewählten Punkts|Courbe du point sélectionné|Curva del punto selezionato
+Longitud de entrada|Incoming length|Eingehende Länge|Longueur entrante|Lunghezza in entrata
+Longitud de salida|Outgoing length|Ausgehende Länge|Longueur sortante|Lunghezza in uscita
+Ángulo de entrada|Incoming angle|Eingehender Winkel|Angle entrant|Angolo in entrata
+Ángulo de salida|Outgoing angle|Ausgehender Winkel|Angle sortant|Angolo in uscita
+Horizontal|Horizontal|Horizontal|Horizontal|Orizzontale
+Vertical|Vertical|Vertikal|Vertical|Verticale
+Desactivado|Off|Aus|Désactivé|Disattivato

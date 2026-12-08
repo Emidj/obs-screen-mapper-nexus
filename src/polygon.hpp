@@ -69,4 +69,3 @@ inline void compile_polygon(Polygon &polygon)
     polygon.triangles.insert(polygon.triangles.end(), remaining.begin(), remaining.end());
 }
 }
-

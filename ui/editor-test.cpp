@@ -96,8 +96,8 @@ static void testSceneContext(obs_source_t *target,const QString &output){
 static void testRepeatSize(obs_source_t *target,const QString &output){
     auto *settings=obs_data_create();auto *original=obs_source_get_settings(target);obs_data_set_string(settings,"input_uuid",obs_data_get_string(original,"input_uuid"));obs_data_release(original);auto *source=obs_source_create_private("obs_screen_mapper","Repeat width QA",settings);obs_data_release(settings);
     {
-        MapperEditor editor(source);editor.show();pump();editor.findChild<QComboBox*>("distribution")->setCurrentIndex(1);editor.zoneAction("add");editor.select(1);pump();
-        check(editor.workingLayout().zones[1].destination.x==.5f&&editor.workingLayout().zones[1].destination.w==.5f,"Repeat starts with two automatically distributed half-width zones");
+        MapperEditor editor(source);editor.show();pump();editor.findChild<QComboBox*>("distribution")->setCurrentIndex(1);editor.zoneAction("add");check(editor.workingLayout().zones[0].destination.w==1&&editor.workingLayout().zones[1].destination.w==1,"Add does not resize or shift existing zones");editor.zoneAction("arrange");editor.select(1);pump();
+        check(editor.workingLayout().zones[1].destination.x==.5f&&editor.workingLayout().zones[1].destination.w==.5f,"explicit Distribute creates half-width Repeat zones");
         editor.findChild<QDoubleSpinBox*>("dstW")->setValue(100);pump();auto model=editor.workingLayout();check(!model.automatic&&model.zones[1].destination.x==.5f&&model.zones[1].destination.w==1&&editor.findChild<QDoubleSpinBox*>("dstW")->value()==100,"second Repeat zone accepts 100 percent width independently of its base X");
         check(model.zones[0].destination.w==.5f,"manual Repeat resizing leaves other zones unchanged");
         click(editor,"undoEdit");check(editor.workingLayout().zones[1].destination.w==.5f,"undo restores automatic half-width Repeat layout");click(editor,"redoEdit");check(editor.workingLayout().zones[1].destination.w==1,"redo restores full-width Repeat zone");
@@ -235,14 +235,14 @@ static void testEditorPresets(obs_source_t *target,const QString &output)
     const auto portable=fixture.filePath("scenario.mapper.json");QString id,error;
     auto *settings=obs_source_get_settings(target);const std::string before=obs_data_get_json(settings),input=obs_data_get_string(settings,"input_uuid");obs_data_release(settings);
     {
-        MapperEditor editor(target);editor.show();pump();click(editor,"addZone");click(editor,"tool2");editor.findChild<QCheckBox*>("polygon")->setChecked(true);
+        MapperEditor editor(target);editor.show();pump();click(editor,"addZone");editor.zoneAction("arrange");click(editor,"tool2");editor.findChild<QCheckBox*>("polygon")->setChecked(true);
         editor.findChild<QDoubleSpinBox*>("curveH")->setValue(10);editor.findChild<QCheckBox*>("soft")->setChecked(true);
         editor.findChild<QComboBox*>("maskType")->setCurrentIndex(3);auto *path=editor.findChild<QLineEdit*>("maskFile");path->setText(reference);QMetaObject::invokeMethod(path,"editingFinished",Qt::DirectConnection);
         editor.findChild<QDoubleSpinBox*>("uvW")->setValue(40);editor.findChild<QCheckBox*>("showGrid")->setChecked(false);editor.preview->restoreView(1.6f,{23,-15});
         check(editor.preview->setReference(reference),"portable preset captures editor reference background");pump();
         id=editor.savePresetAs(QString::fromUtf8("Escenario ñ"),error);check(!id.isEmpty()&&error.isEmpty(),"Save As creates a local preset from editor working copy");
         check(editor.exportPreset(portable,QString::fromUtf8("Escenario ñ"),error),"editor exports self-contained portable preset");
-        click(editor,"addZone");check(editor.workingLayout().zones.size()==4,"editor changes after saving do not alter saved preset");
+        click(editor,"addZone");editor.zoneAction("arrange");check(editor.workingLayout().zones.size()==4,"editor changes after saving do not alter saved preset");
         click(editor,"loadPreset");check(editor.workingLayout().zones.size()==3,"Load button restores saved zones from local preset");
         click(editor,"undoEdit");check(editor.workingLayout().zones.size()==4,"loading preset is undoable as a single change");click(editor,"redoEdit");check(editor.workingLayout().zones.size()==3,"preset load can be redone");
         auto *draft=obs_source_get_settings(editor.previewSource());check(std::string(obs_data_get_string(draft,"input_uuid"))==input,"local preset keeps current OBS input binding");obs_data_release(draft);
@@ -268,6 +268,9 @@ static void testEditorPresets(obs_source_t *target,const QString &output)
         check(reopened.workingLayout().zones[2].mesh.horizontal==.1f&&reopened.workingLayout().zones[2].uv.w==.4f,"Apply persists preset geometry and Custom UV");reopened.reject();
     }
 }
+#include "multisource-test.hpp"
+#include "editor-fixes-test.hpp"
+#include "multisource-media-test.hpp"
 int main(int argc,char **argv) {
     QApplication app(argc,argv);check(argc>=5,"editor host paths supplied");
     const QString output=QString::fromLocal8Bit(argv[4]);QDir().mkpath(output);
@@ -284,14 +287,16 @@ int main(int argc,char **argv) {
     obs_module_t *module=nullptr;check(obs_open_module(&module,argv[1],argv[2])==MODULE_SUCCESS&&obs_init_module(module),"native mapper loaded in Qt host");
     obs_source_info fixture{};fixture.id="mapper_editor_fixture";fixture.type=OBS_SOURCE_TYPE_INPUT;fixture.output_flags=OBS_SOURCE_VIDEO|OBS_SOURCE_CUSTOM_DRAW;
     fixture.get_name=fixtureName;fixture.create=fixtureCreate;fixture.destroy=fixtureDestroy;fixture.get_width=fixtureWidth;fixture.get_height=fixtureHeight;fixture.video_render=fixtureRender;obs_register_source(&fixture);
+    if(argc>5&&std::string(argv[5])=="--multisource-media-only"){test_multisource_media(output,QString::fromLocal8Bit(argv[3]));obs_shutdown();return 0;}
     auto *input=obs_source_create(fixture.id,"Fuente de prueba GPU",nullptr,nullptr);
+    if(argc>5&&std::string(argv[5])=="--editor-fixes-only"){test_editor_fixes(input,output);obs_source_release(input);pump();obs_enter_graphics();gs_effect_destroy(fixtureEffect);fixtureEffect=nullptr;obs_leave_graphics();obs_shutdown();return 0;}
     auto *settings=obs_data_create();obs_data_set_string(settings,"input_uuid",obs_source_get_uuid(input));
     auto *target=obs_source_create("obs_screen_mapper","Mapper original",settings,nullptr);obs_data_release(settings);
     settings=obs_source_get_settings(target);const std::string original=obs_data_get_json(settings);obs_data_release(settings);
     {
         MapperEditor editor(target);editor.show();pump(500);
         check(editor.workingLayout().zones.size()==1,"editor starts with existing source state");
-        click(editor,"addZone");check(editor.workingLayout().zones.size()==2,"add zone through native Qt UI");
+        click(editor,"addZone");editor.zoneAction("arrange");check(editor.workingLayout().zones.size()==2,"add zone through native Qt UI");
         settings=obs_source_get_settings(target);check(std::string(obs_data_get_json(settings))==original,"working copy leaves original settings untouched");obs_data_release(settings);
         click(editor,"tool2");check(editor.workingLayout().zones[1].mesh.enabled,"mesh tool enables editable mesh");
         editor.findChild<QCheckBox*>("soft")->setChecked(true);editor.findChild<QDoubleSpinBox*>("radius")->setValue(100);pump();
@@ -323,7 +328,7 @@ int main(int argc,char **argv) {
         click(editor,"cancelEditor");settings=obs_source_get_settings(target);check(std::string(obs_data_get_json(settings))==original,"Cancel discards geometry, mask, UV and name changes");obs_data_release(settings);
     }
     {
-        MapperEditor editor(target);editor.show();pump();click(editor,"addZone");editor.findChild<QSpinBox*>("canvasWidth")->setValue(1280);editor.findChild<QSpinBox*>("canvasHeight")->setValue(720);click(editor,"applyEditor");pump();
+        MapperEditor editor(target);editor.show();pump();click(editor,"addZone");editor.zoneAction("arrange");editor.findChild<QSpinBox*>("canvasWidth")->setValue(1280);editor.findChild<QSpinBox*>("canvasHeight")->setValue(720);click(editor,"applyEditor");pump();
         settings=obs_source_get_settings(target);check(mapping::read(settings).zones.size()==2&&obs_source_get_width(target)==1280&&obs_source_get_height(target)==720,"Apply commits source model and canvas size");obs_data_release(settings);
     }
     {
@@ -364,7 +369,7 @@ int main(int argc,char **argv) {
         check(maskImage.save(output+"/mask-shape-editor.png"),"adjustable circle mask editor artifact saved");
         if(argc>5 && std::string(argv[5])=="--interactive") editor.exec();else editor.reject();
     }
-    const QString reference=QString::fromUtf8("C:/Projects/OBS Screen Mapper/obs-screen-mapper/docs/references/billboards-reference.png");
+    const QString reference=QCoreApplication::applicationDirPath()+"/../../docs/references/billboards-reference.png";
     if(QFile::exists(reference)){
         settings=obs_source_get_settings(target);mapping::Layout billboards;billboards.mode=mapping::Mode::Repeat;billboards.automatic=false;
         const float corners[2][8]={{318,76,691,129,690,248,304,204},{719,230,1042,162,1056,656,721,680}};
@@ -373,16 +378,10 @@ int main(int argc,char **argv) {
         MapperEditor editor(target);QString exportError;check(editor.exportPreset(output+"/carteles-dos-pantallas.mapper.json","Carteles - dos pantallas",exportError),"two-billboard geometry exported without embedded photo");editor.show();pump();check(editor.preview->setReference(reference),"billboard photo loaded only as editor reference");click(editor,"tool4");pump();
         auto shot=editor.grab();auto frame=editor.preview->renderFrame();{QPainter painter(&shot);painter.drawImage(QRect(editor.preview->mapTo(&editor,QPoint()),editor.preview->size()),frame);}check(shot.save(output+"/billboards-transform-editor.png"),"billboard four-corner editor render saved");editor.reject();
     }
+    test_editor_fixes(input,output);
+    test_multisource_editor(output);
+    if(argc>5&&std::string(argv[5])=="--multisource-media")test_multisource_media(output,QString::fromLocal8Bit(argv[3]));
     obs_source_release(target);obs_source_release(input);pump();
     obs_enter_graphics();gs_effect_destroy(fixtureEffect);fixtureEffect=nullptr;obs_leave_graphics();obs_shutdown();
     std::puts("PASS: native Qt phase 8 editor and preset validation complete");return 0;
 }
-
-
-
-
-
-
-
-
-

@@ -1,6 +1,6 @@
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -13,9 +13,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "DjEmiMas"
    VALUE "FileDescription", "OBS Screen Mapper NEXUS"
-   VALUE "FileVersion", "1.0.0.0"
+   VALUE "FileVersion", "1.1.0.0"
    VALUE "ProductName", "OBS Screen Mapper NEXUS"
-   VALUE "ProductVersion", "1.0"
+   VALUE "ProductVersion", "1.1"
    VALUE "LegalCopyright", "DjEmiMas - GPL-2.0-or-later"
 #ifdef MAPPER_EDITOR
    VALUE "InternalName", "obs-screen-mapper-ui"

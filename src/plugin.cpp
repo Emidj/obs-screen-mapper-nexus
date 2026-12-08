@@ -9,6 +9,7 @@
 #include "zones.hpp"
 #include "i18n.hpp"
 #include "source-list.hpp"
+#include "input-graph.hpp"
 #include <unordered_map>
 #include <util/bmem.h>
 #include <cstring>
@@ -33,6 +34,8 @@ bool same_polygon(const mapping::Polygon &a,const mapping::Polygon &b)
 }
 bool same_mesh(const mapping::Mesh &a,const mapping::Mesh &b)
 {
+    if(a.curves.size()!=b.curves.size())return false;
+    for(size_t i=0;i<a.curves.size();++i)for(int axis=0;axis<2;++axis){const auto &x=a.curves[i],&y=b.curves[i];if(x.enabled[axis]!=y.enabled[axis]||x.incoming[axis].x!=y.incoming[axis].x||x.incoming[axis].y!=y.incoming[axis].y||x.outgoing[axis].x!=y.outgoing[axis].x||x.outgoing[axis].y!=y.outgoing[axis].y)return false;}
     if(a.domain!=b.domain||a.center_x!=b.center_x||a.center_y!=b.center_y||a.axis_x!=b.axis_x||a.axis_y!=b.axis_y||a.enabled!=b.enabled || a.smooth!=b.smooth || a.soft!=b.soft || a.wave!=b.wave || a.columns!=b.columns || a.rows!=b.rows ||
        a.horizontal!=b.horizontal || a.vertical!=b.vertical || a.radius!=b.radius || a.strength!=b.strength || a.error!=b.error || a.points.size()!=b.points.size()) return false;
     for(size_t i=0;i<a.points.size();++i) if(a.points[i].x!=b.points[i].x || a.points[i].y!=b.points[i].y) return false;
@@ -48,16 +51,32 @@ struct GeometryBuffer {
     uint64_t generation=0;
     ~GeometryBuffer() { if(buffer) { obs_enter_graphics();gs_vertexbuffer_destroy(buffer);obs_leave_graphics(); } }
 };
+struct InputBinding {
+    obs_source_t *parent=nullptr,*source=nullptr;
+    bool active=false;
+    ~InputBinding(){if(active)obs_source_remove_active_child(parent,source);obs_source_release(source);}
+};
+struct InputState {
+    std::shared_ptr<const mapping::Layout> layout;
+    std::string general;
+    std::map<std::string,std::shared_ptr<InputBinding>> bindings;
+};
+struct Capture {
+    gs_texrender_t *value=nullptr;
+    ~Capture(){if(value){obs_enter_graphics();gs_texrender_destroy(value);obs_leave_graphics();}}
+};
 struct Mapper {
     obs_source_t *self = nullptr;
-    obs_source_t *input = nullptr;
+    std::shared_ptr<const InputState> inputs;
     std::mutex mutex;
+    std::mutex binding_mutex;
     std::string wanted;
+    std::string original;
     float retry_seconds = 1.0f;
     std::atomic<uint32_t> width{1920};
     std::atomic<uint32_t> height{1080};
     std::shared_ptr<const mapping::Layout> layout;
-    gs_texrender_t *capture = nullptr;
+    std::unordered_map<std::string,std::unique_ptr<Capture>> captures;
     gs_texrender_t *output = nullptr;
     gs_effect_t *mask_effect=nullptr;
     bool mask_shader_failed=false;
@@ -67,54 +86,45 @@ struct Mapper {
     std::shared_ptr<const mapping::Layout> rendered_layout;
     uint64_t geometry_generation=0;
 };
-obs_source_t *input_ref(Mapper *mapper)
-{
-    std::lock_guard<std::mutex> lock(mapper->mutex);
-    return obs_source_get_ref(mapper->input);
-}
-void disconnect(Mapper *mapper)
-{
-    obs_source_t *old;
-    { std::lock_guard<std::mutex> lock(mapper->mutex); old = mapper->input; mapper->input = nullptr; }
-    if (old) {
-        obs_source_remove_active_child(mapper->self, old);
-        obs_source_release(old);
-    }
-}
+void disconnect(Mapper *mapper) { std::atomic_store(&mapper->inputs,std::shared_ptr<const InputState>{}); }
 void connect(Mapper *mapper)
 {
-    auto *candidate = obs_get_source_by_uuid(mapper->wanted.c_str());
-    auto *old = input_ref(mapper);
-    if (candidate == old) { obs_source_release(candidate); obs_source_release(old); return; }
-    obs_source_release(old);
-    disconnect(mapper);
-    if (!candidate) return;
-    if (candidate == mapper->self || obs_source_removed(candidate) || !(obs_source_get_output_flags(candidate) & OBS_SOURCE_VIDEO) ||
-        !obs_source_add_active_child(mapper->self, candidate)) {
-        obs_source_release(candidate);
-        return;
+    std::unique_lock<std::mutex> connection(mapper->binding_mutex,std::try_to_lock);if(!connection.owns_lock())return;
+    auto next=std::make_shared<InputState>();
+    std::string original;
+    {std::lock_guard<std::mutex> lock(mapper->mutex);next->layout=std::atomic_load(&mapper->layout);next->general=mapper->wanted;original=mapper->original;}
+    if(!next->layout)return;
+    const auto old=std::atomic_load(&mapper->inputs);
+    for(const auto &entry:mapper_inputs::desired(*next->layout,next->general)) {
+        auto *candidate=obs_get_source_by_uuid(entry.first.c_str());
+        if(!candidate)continue;
+        if(!mapper_inputs::safe(candidate,mapper->self,original)){obs_source_release(candidate);continue;}
+        auto previous=old?old->bindings.find(entry.first):next->bindings.end();
+        if(old&&previous!=old->bindings.end()&&previous->second->source==candidate&&previous->second->active==entry.second){next->bindings.emplace(entry.first,previous->second);obs_source_release(candidate);continue;}
+        auto binding=std::make_shared<InputBinding>();binding->parent=mapper->self;binding->source=candidate;
+        if(entry.second){if(!obs_source_add_active_child(mapper->self,candidate))continue;binding->active=true;}
+        next->bindings.emplace(entry.first,std::move(binding));
     }
-    std::lock_guard<std::mutex> lock(mapper->mutex);
-    mapper->input = candidate;
+    // Do not call libobs while holding the configuration lock.
+    std::shared_ptr<const InputState> retired;
+    {std::lock_guard<std::mutex> lock(mapper->mutex);if(next->layout==std::atomic_load(&mapper->layout)&&next->general==mapper->wanted)retired=std::atomic_exchange(&mapper->inputs,std::shared_ptr<const InputState>(next));}
 }
-void enumerate(void *data, obs_source_enum_proc_t callback, void *param)
+void enumerate_inputs(void *data,obs_source_enum_proc_t callback,void *param,bool active)
 {
-    auto *mapper = static_cast<Mapper *>(data);
-    auto *input = input_ref(mapper);
-    if (input) { callback(mapper->self, input, param); obs_source_release(input); }
+    auto *mapper=static_cast<Mapper*>(data);auto state=std::atomic_load(&mapper->inputs);
+    if(state)for(const auto &entry:state->bindings)if(!active||entry.second->active)callback(mapper->self,entry.second->source,param);
 }
-void tick(void *data, float seconds)
+void enumerate(void *data,obs_source_enum_proc_t callback,void *param){enumerate_inputs(data,callback,param,true);}
+void enumerate_all(void *data,obs_source_enum_proc_t callback,void *param){enumerate_inputs(data,callback,param,false);}
+void tick(void *data,float seconds)
 {
-    auto *mapper = static_cast<Mapper *>(data);
-    auto *input = input_ref(mapper);
-    const bool removed = input && obs_source_removed(input);
-    obs_source_release(input);
-    if (removed) disconnect(mapper);
-    // Retry unresolved UUIDs after scene collection load; never bind by name.
-    if (!input && !mapper->wanted.empty()) {
-        mapper->retry_seconds -= seconds;
-        if (mapper->retry_seconds <= 0.0f) { connect(mapper); mapper->retry_seconds = 1.0f; }
-    }
+    auto *mapper=static_cast<Mapper*>(data);
+    // Bounded refresh also catches late loading and scene graph edits after binding.
+    mapper->retry_seconds-=seconds;
+    auto state=std::atomic_load(&mapper->inputs);
+    const bool removed=state&&std::any_of(state->bindings.begin(),state->bindings.end(),[](const auto &entry){return obs_source_removed(entry.second->source);});
+    const bool stale=!state||state->layout!=std::atomic_load(&mapper->layout);
+    if(stale||removed||mapper->retry_seconds<=0){connect(mapper);mapper->retry_seconds=1;}
 }
 uint32_t dimension(obs_data_t *settings, const char *key)
 {
@@ -166,8 +176,7 @@ void update(void *data, obs_data_t *settings)
         if(entry->second.expired()) entry=mapper->masks.erase(entry); else ++entry;
     }
     mapping::write(settings, layout);
-    std::atomic_store(&mapper->layout, std::make_shared<const mapping::Layout>(std::move(layout)));
-    mapper->wanted = obs_data_get_string(settings, "input_uuid");
+    {std::lock_guard<std::mutex> lock(mapper->mutex);std::atomic_store(&mapper->layout,std::make_shared<const mapping::Layout>(std::move(layout)));mapper->wanted=obs_data_get_string(settings,"input_uuid");mapper->original=obs_obj_is_private(mapper->self)?obs_data_get_string(settings,"_mapper_original_uuid"):"";}
     mapper->retry_seconds = 1.0f;
     connect(mapper);
 }
@@ -181,8 +190,8 @@ void destroy(void *data)
 {
     auto *mapper = static_cast<Mapper *>(data);
     disconnect(mapper);
-    if (mapper->capture || mapper->output || mapper->mask_effect) {
-        obs_enter_graphics(); gs_texrender_destroy(mapper->capture); gs_texrender_destroy(mapper->output);gs_effect_destroy(mapper->mask_effect); obs_leave_graphics();
+    if (!mapper->captures.empty() || mapper->output || mapper->mask_effect) {
+        obs_enter_graphics(); mapper->captures.clear(); gs_texrender_destroy(mapper->output);gs_effect_destroy(mapper->mask_effect); obs_leave_graphics();
     }
     delete mapper;
 }
@@ -198,7 +207,8 @@ void draw_zone(Mapper *mapper,const std::shared_ptr<const mapping::Layout> &layo
     if(valid && cached->generation!=mapper->geometry_generation) {
         valid=zone.mesh.enabled==cached->mesh && (zone.mesh.enabled?zone.surface==cached->surface:same_polygon(zone.polygon,cached->polygon));
     }
-    const auto mode=zone.mesh.enabled || zone.polygon.enabled?GS_TRIS:GS_TRISTRIP;
+    const bool mesh_draw=zone.mesh.enabled&&zone.surface&&!zone.surface->identity;
+    const auto mode=mesh_draw || zone.polygon.enabled?GS_TRIS:GS_TRISTRIP;
     if(valid) {
         cached->generation=mapper->geometry_generation;
         if(cached->buffer) { gs_load_vertexbuffer(cached->buffer);gs_load_indexbuffer(nullptr);gs_draw(mode,0,0); }
@@ -213,7 +223,7 @@ void draw_zone(Mapper *mapper,const std::shared_ptr<const mapping::Layout> &layo
         gs_texcoord(uv.x+point.u*uv.w,uv.y+point.v*uv.h,0); gs_texcoord(mx,my,1);
         gs_vertex2f((d.x+point.x*d.w)*cw,(d.y+point.y*d.h)*ch);
     };
-    if(zone.mesh.enabled) {
+    if(mesh_draw) {
         if(!zone.surface || zone.surface->triangles.empty()) return;
         gs_render_start(true);
         for(const auto &point:zone.surface->triangles) emit(point,point.mask_x,point.mask_y);
@@ -228,50 +238,61 @@ void draw_zone(Mapper *mapper,const std::shared_ptr<const mapping::Layout> &layo
     cached->buffer=gs_render_save();
     if(cached->buffer) { gs_load_vertexbuffer(cached->buffer);gs_load_indexbuffer(nullptr);gs_draw(mode,0,0); }
 }
-void render(void *data, gs_effect_t *)
+void render(void *data,gs_effect_t *)
 {
-    static thread_local unsigned render_depth = 0;
-    if (render_depth >= 32) return; // Last-resort guard, including foreign plugins.
-    auto *mapper = static_cast<Mapper *>(data);
-    auto layout = std::atomic_load(&mapper->layout);
-    if(layout && mapper->rendered_layout!=layout) {
+    auto *mapper=static_cast<Mapper*>(data);
+    static thread_local std::unordered_set<Mapper*> rendering;
+    if(rendering.size()>=32||!rendering.insert(mapper).second)return;
+    struct Guard{std::unordered_set<Mapper*> &set;Mapper *value;~Guard(){set.erase(value);}} guard{rendering,mapper};
+    const auto state=std::atomic_load(&mapper->inputs);if(!state||!state->layout)return;
+    auto layout=state->layout;
+    if(mapper->rendered_layout!=layout){
         ++mapper->geometry_generation;
-        std::unordered_map<std::string,bool> retained;
-        for(const auto &zone:layout->zones) retained.emplace(zone.id,true);
-        for(auto it=mapper->geometry.begin();it!=mapper->geometry.end();) {
-            if(!retained.count(it->first)) it=mapper->geometry.erase(it);else ++it;
-        }
+        for(auto it=mapper->geometry.begin();it!=mapper->geometry.end();){if(std::none_of(layout->zones.begin(),layout->zones.end(),[&](const mapping::Zone &z){return z.id==it->first;}))it=mapper->geometry.erase(it);else ++it;}
         mapper->rendered_layout=layout;
     }
-    if (!layout || std::none_of(layout->zones.begin(), layout->zones.end(), [](const mapping::Zone &z) { return z.visible; })) return;
-    auto *input = input_ref(mapper);
-    if (!input) return;
-    const auto w = obs_source_get_width(input), h = obs_source_get_height(input);
-    if (w && h && !obs_source_removed(input)) {
-        ++render_depth;
-        if (!mapper->capture) mapper->capture = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-        if (mapper->capture) {
-            gs_texrender_reset(mapper->capture);
-            gs_blend_state_push();
-            gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-            if (gs_texrender_begin(mapper->capture, w, h)) {
-                vec4 clear; vec4_zero(&clear); gs_clear(GS_CLEAR_COLOR, &clear, 0, 0);
-                gs_ortho(0, float(w), 0, float(h), -100, 100);
-                obs_source_video_render(input);
-                gs_texrender_end(mapper->capture);
-                auto *texture = gs_texrender_get_texture(mapper->capture);
-                const float cw = float(width(mapper)), ch = float(height(mapper));
-                const bool exterior=mapper->editor_unclipped.load(std::memory_order_relaxed);
-                if(!exterior){
-                if(!mapper->output) mapper->output=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
-                if(!mapper->output) { gs_blend_state_pop(); --render_depth; obs_source_release(input); return; }
-                gs_texrender_reset(mapper->output);
-                if(!gs_texrender_begin(mapper->output,uint32_t(cw),uint32_t(ch))) { gs_blend_state_pop(); --render_depth; obs_source_release(input); return; }
-                vec4 empty;vec4_zero(&empty);gs_clear(GS_CLEAR_COLOR,&empty,0,0);gs_ortho(0,cw,0,ch,-100,100);
-                }
+    std::unordered_set<std::string> needed;
+    for(size_t i=0;i<layout->zones.size();++i){const auto &zone=layout->zones[i];const auto uv=mapping::source_uv(*layout,i);
+        if(!zone.visible||zone.destination.w<=0||zone.destination.h<=0||uv.w<=0||uv.h<=0||!mapping::valid_mask(zone.mask)||!mapping::valid_transform(zone.transform))continue;
+        if(zone.polygon.enabled&&!zone.polygon.error.empty())continue;
+        if(zone.mesh.enabled&&(!zone.surface||!zone.surface->error.empty()||zone.surface->triangles.empty()))continue;
+        if(zone.mask.kind==3&&zone.mask.strength>0&&(!zone.mask.resource||!zone.mask.resource->image.error.empty()))continue;
+        needed.insert(mapper_inputs::effective(*layout,zone,state->general));
+    }
+    for(auto it=mapper->captures.begin();it!=mapper->captures.end();){auto found=state->bindings.find(it->first);if(found==state->bindings.end()||!found->second->active||!needed.count(it->first))it=mapper->captures.erase(it);else ++it;}
+    std::unordered_map<std::string,gs_texture_t*> textures;
+    gs_blend_state_push();gs_blend_function(GS_BLEND_ONE,GS_BLEND_INVSRCALPHA);
+    struct BlendGuard{~BlendGuard(){gs_blend_state_pop();}} blend;
+    for(const auto &entry:state->bindings){
+        if(!entry.second->active||!needed.count(entry.first))continue;
+        auto *input=entry.second->source;
+        if(obs_source_removed(input))continue;
+        const auto w=obs_source_get_width(input),h=obs_source_get_height(input);if(!w||!h||w>16384||h>16384)continue;
+        auto &capture=mapper->captures[entry.first];if(!capture)capture=std::make_unique<Capture>();
+        if(!capture->value)capture->value=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+        if(!capture->value)continue;
+        gs_texrender_reset(capture->value);
+        if(!gs_texrender_begin(capture->value,w,h))continue;
+        vec4 clear;vec4_zero(&clear);gs_clear(GS_CLEAR_COLOR,&clear,0,0);gs_ortho(0,float(w),0,float(h),-100,100);
+        obs_source_video_render(input);gs_texrender_end(capture->value);
+        if(auto *texture=gs_texrender_get_texture(capture->value))textures.emplace(entry.first,texture);
+    }
+    if(textures.empty())return;
+    const float cw=float(width(mapper)),ch=float(height(mapper));
+    const bool exterior=mapper->editor_unclipped.load(std::memory_order_relaxed);
+    if(!exterior){
+        if(!mapper->output)mapper->output=gs_texrender_create(GS_RGBA,GS_ZS_NONE);
+        if(!mapper->output)return;
+        const auto aa=std::min(layout->antialiasing,std::min(16384/int(cw),16384/int(ch)));
+        gs_texrender_reset(mapper->output);if(!gs_texrender_begin(mapper->output,uint32_t(cw)*uint32_t(aa),uint32_t(ch)*uint32_t(aa)))return;
+        vec4 clear;vec4_zero(&clear);gs_clear(GS_CLEAR_COLOR,&clear,0,0);gs_ortho(0,cw,0,ch,-100,100);
+    }
                 for(size_t i=0;i<layout->zones.size();++i) {
                     const auto &zone=layout->zones[i]; const auto d=zone.destination,uv=mapping::source_uv(*layout,i);
                     if(!zone.visible || d.w<=0 || d.h<=0 || uv.w<=0 || uv.h<=0 || !mapping::valid_mask(zone.mask)||!mapping::valid_transform(zone.transform)) continue;
+                    const auto uuid=mapper_inputs::effective(*layout,zone,state->general);
+                    const auto found=textures.find(uuid);if(found==textures.end())continue;
+                    auto *texture=found->second;
                     auto *effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
                     if((zone.mask.kind!=0 && zone.mask.strength>0)||mapping::transformed(zone.transform)) {
                         if(!mapper->mask_effect && !mapper->mask_shader_failed) {
@@ -302,17 +323,11 @@ void render(void *data, gs_effect_t *)
                     gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),texture);
                     while(gs_effect_loop(effect,"Draw")) draw_zone(mapper,layout,i,uv,cw,ch);
                 }
-                if(!exterior){gs_texrender_end(mapper->output);
-                auto *result=gs_texrender_get_texture(mapper->output);auto *effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
-                gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),result);
-                while(gs_effect_loop(effect,"Draw")) gs_draw_sprite(result,0,uint32_t(cw),uint32_t(ch));
-                }
-            }
-            gs_blend_state_pop();
-        }
-        --render_depth;
+    if(!exterior){
+        gs_texrender_end(mapper->output);auto *result=gs_texrender_get_texture(mapper->output);auto *effect=obs_get_base_effect(OBS_EFFECT_DEFAULT);
+        gs_effect_set_texture(gs_effect_get_param_by_name(effect,"image"),result);
+        while(gs_effect_loop(effect,"Draw"))gs_draw_sprite(result,0,uint32_t(cw),uint32_t(ch));
     }
-    obs_source_release(input);
 }
 void refresh_zone_controls(obs_properties_t *props, obs_data_t *settings, const mapping::Layout &layout)
 {
@@ -325,6 +340,16 @@ void refresh_zone_controls(obs_properties_t *props, obs_data_t *settings, const 
     for (const char *suffix : {"x", "y", "w", "h"})
         obs_property_set_enabled(obs_properties_get(props, (std::string("zone_uv_") + suffix).c_str()), present && layout.mode == mapping::Mode::Custom);
     mapping::load_editor(settings, layout, mapping::selection(settings, layout));
+    auto *zone_source=obs_properties_get(props,"zone_input_uuid");
+    obs_property_set_visible(zone_source,layout.mode==mapping::Mode::Multisource);
+    obs_property_set_enabled(zone_source,present&&layout.mode==mapping::Mode::Multisource);
+    const auto chosen=std::string(obs_data_get_string(settings,"zone_input_uuid"));bool listed=false;
+    for(size_t i=0;i<obs_property_list_item_count(zone_source);++i)if(chosen==obs_property_list_item_string(zone_source,i))listed=true;
+    if(!listed)obs_property_list_add_string(zone_source,mapper_i18n::text("Entrada no disponible"),chosen.c_str());
+    auto *context=static_cast<Mapper*>(obs_properties_get_param(props));std::string input_status;
+    size_t active_count=0;for(const auto &entry:mapper_inputs::desired(layout,obs_data_get_string(settings,"input_uuid"))){auto *source=obs_get_source_by_uuid(entry.first.c_str());if(source&&mapper_inputs::safe(source,context?context->self:nullptr)){if(entry.second)++active_count;}else if(entry.second)input_status=mapper_i18n::text(source?"Referencia circular: la zona queda transparente.":"Entrada no disponible");obs_source_release(source);}
+    if(active_count>8)input_status+=std::string("\n")+mapper_i18n::text("Más de 8 fuentes activas: comprueba el rendimiento de OBS.");
+    obs_property_set_description(obs_properties_get(props,"multisource_status"),input_status.c_str());
     auto *vertices = obs_properties_get(props,"selected_vertex");
     obs_property_list_clear(vertices);
     const auto *polygon = present ? &layout.zones[mapping::selection(settings,layout)].polygon : nullptr;
@@ -375,7 +400,8 @@ bool zone_modified(obs_properties_t *props, obs_property_t *property, obs_data_t
         if (field == "zone_name") {
             zone.name = obs_data_get_string(settings, "zone_name");
             if (zone.name.empty()) zone.name = mapper_i18n::text("Zona ") + zone.id;
-        } else if (field == "zone_visible") zone.visible = obs_data_get_bool(settings, "zone_visible");
+        } else if (field == "zone_input_uuid") zone.input_uuid=obs_data_get_string(settings,"zone_input_uuid");
+        else if (field == "zone_visible") zone.visible = obs_data_get_bool(settings, "zone_visible");
         else if (field.compare(0, 9, "zone_dst_") == 0) {
             const auto rect = mapping::read_rect(settings, "zone_dst_",false);
             const auto previous = zone.destination;
@@ -472,13 +498,14 @@ bool advanced_modified(obs_properties_t *properties,obs_property_t *,obs_data_t 
     for(auto *property=obs_properties_first(properties);property;obs_property_next(&property)) {
         const std::string key=obs_property_name(property);
         const bool compact=key=="open_editor"||key=="input_uuid"||key=="canvas_width"||key=="canvas_height"||key=="show_advanced"||key=="phase_info"||key=="author_credit";
-        obs_property_set_visible(property,compact||show);
+        obs_property_set_visible(property,(compact||show)&&(!(key=="zone_input_uuid"||key=="multisource_status")||std::string(obs_data_get_string(settings,"distribution"))=="multisource"));
     }
     return true;
 }
 obs_properties_t *properties(void *data)
 {
     auto *props = obs_properties_create();
+    obs_properties_set_param(props,data,nullptr);
     obs_properties_add_button2(props,"open_editor",mapper_i18n::text("Abrir Mapper Editor…"),open_editor,data);
     auto *list = obs_properties_add_list(props, "input_uuid", mapper_i18n::text("Fuente OBS existente"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(list, mapper_i18n::text("Ninguna (transparente)"), "");
@@ -493,14 +520,25 @@ obs_properties_t *properties(void *data)
     }
     obs_properties_add_int(props, "canvas_width", mapper_i18n::text("Ancho del canvas"), min_size, max_size, 1);
     obs_properties_add_int(props, "canvas_height", mapper_i18n::text("Alto del canvas"), min_size, max_size, 1);
+    auto *aa=obs_properties_add_list(props,"output_antialiasing",mapper_i18n::text("Antialiasing de bordes"),OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);obs_property_list_add_int(aa,mapper_i18n::text("Desactivado"),1);obs_property_list_add_int(aa,"2×",2);
     obs_property_set_modified_callback(obs_properties_add_bool(props,"show_advanced",mapper_i18n::text("Mostrar controles numéricos avanzados")),advanced_modified);
     auto *mode = obs_properties_add_list(props, "distribution", mapper_i18n::text("Distribución"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     obs_property_list_add_string(mode, mapper_i18n::text("Split"), "split");
     obs_property_list_add_string(mode, mapper_i18n::text("Repeat"), "repeat");
     obs_property_list_add_string(mode, mapper_i18n::text("Custom UV"), "custom");
+    obs_property_list_add_string(mode, "Multisource", "multisource");
     obs_property_set_modified_callback(mode, zone_modified);
     auto *selected = obs_properties_add_list(props, "selected_zone", mapper_i18n::text("Zona seleccionada"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     obs_property_set_modified_callback(selected, zone_modified);
+    auto *zone_source=obs_properties_add_list(props,"zone_input_uuid",mapper_i18n::text("Fuente de esta zona"),OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(zone_source,mapper_i18n::text("Usar fuente general"),"");
+    int source_category=-1;
+    for(const auto &entry:mapper_sources::collect(data?static_cast<Mapper*>(data)->self:nullptr)){
+        if(source_category!=entry.category){source_category=entry.category;auto index=obs_property_list_add_string(zone_source,mapper_i18n::text(mapper_sources::label(source_category)),("__mapper_section_"+std::to_string(source_category)).c_str());obs_property_list_item_disable(zone_source,index,true);}
+        obs_property_list_add_string(zone_source,entry.name.c_str(),entry.uuid.c_str());
+    }
+    obs_property_set_modified_callback(zone_source,zone_modified);
+    obs_properties_add_text(props,"multisource_status","",OBS_TEXT_INFO);
     auto *operation = obs_properties_add_list(props, "zone_action", mapper_i18n::text("Acción de zona"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     for (const auto &item : {std::pair<const char *, const char *>{mapper_i18n::text("Sin acción"), ""}, {mapper_i18n::text("Añadir"), "add"},
             {mapper_i18n::text("Duplicar seleccionada"), "duplicate"}, {mapper_i18n::text("Eliminar seleccionada"), "delete"},
@@ -589,12 +627,7 @@ MODULE_EXPORT bool obs_module_load(void)
     info.video_render = render;
     info.video_tick = tick;
     info.enum_active_sources = enumerate;
-    info.enum_all_sources = enumerate;
+    info.enum_all_sources = enumerate_all;
     obs_register_source(&info);
     return true;
 }
-
-
-
-
-

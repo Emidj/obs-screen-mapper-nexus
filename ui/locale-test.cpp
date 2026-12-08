@@ -39,6 +39,11 @@ int main(int argc,char **argv){
         check(mapping::read(settings).zones[0].name==mapper_i18n::text("Zona 1"),"new default zone name localized");obs_data_release(settings);
         {
             MapperEditor editor(source,nullptr,library.path());editor.show();pump();
+            editor.findChild<QComboBox*>("distribution")->setCurrentIndex(3);pump();
+            check(editor.findChild<QComboBox*>("zoneSources")->itemText(0)==QString::fromUtf8(mapper_i18n::text("Usar fuente general")),"Multisource inheritance translated");
+            bool sourceLabel=false;for(auto *label:editor.findChildren<QLabel*>())sourceLabel|=label->text()==QString::fromUtf8(mapper_i18n::text("Fuente de esta zona"));check(sourceLabel,"per-zone input label translated");
+            check(std::string(mapper_i18n::text("Más de 8 fuentes activas: comprueba el rendimiento de OBS.")).find("8")!=std::string::npos,"resource warning translated with reference count");
+            editor.findChild<QComboBox*>("distribution")->setCurrentIndex(0);pump();
             for(const auto &item:{std::pair<const char *,const char *>{"applyEditor","Aplicar"},{"cancelEditor","Cancelar"},{"addZone","＋ Añadir"},{"tool2","Editar malla"},{"tool3","Mover lienzo"},{"savePreset","Guardar"},{"loadPreset","Cargar"}}){
                 const auto *button=editor.findChild<QPushButton*>(item.first);check(button&&(std::string(item.first)=="tool3"?button->toolTip()==QString::fromUtf8(mapper_i18n::text("Espacio + arrastrar para mover el lienzo")):button->text()==QString::fromUtf8(mapper_i18n::text(item.second))),"editor action translated");
             }
@@ -75,7 +80,3 @@ int main(int argc,char **argv){
     check(std::string(mapper_i18n::text("Unmapped user text"))=="Unmapped user text","unknown text preserved");
     obs_shutdown();std::printf("PASS: %u locale checks complete\n",checks);return 0;
 }
-
-
-
-

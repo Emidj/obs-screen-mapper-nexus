@@ -117,6 +117,7 @@ static void test_zones(obs_source_t *source)
     auto publish = [&] { obs_source_update(source, settings); std::this_thread::sleep_for(std::chrono::milliseconds(100)); };
     change_string("zone_action", "add");
     check(mapping::read(settings).zones.size() == 2, "native properties add zone");
+    check(mapping::read(settings).zones[0].destination.w==1&&mapping::read(settings).zones[1].destination.w==1&&!mapping::read(settings).automatic,"Add preserves full-size existing and new zones");change_string("zone_action","arrange");
     change_string("distribution", "repeat"); publish(); patterned = true;
     auto before = render_calls.load(); auto image = capture(source);
     check(render_calls.load() == before + 1, "two zones capture input exactly once per mapper render");
@@ -301,7 +302,7 @@ static void test_mesh(obs_source_t *source)
     const auto duplicated=mapping::read(settings);
     check(duplicated.zones.size()==2 && duplicated.zones[1].polygon.enabled && duplicated.zones[1].mesh.enabled && duplicated.zones[1].mesh.points[5].x==.02f,
         "duplicating zone preserves Polygon and mesh together");
-    layout=duplicated; layout.mode=mapping::Mode::Split; obs_data_set_string(settings,"distribution","split"); publish(); image=capture(source);
+    layout=duplicated; layout.automatic=true; layout.mode=mapping::Mode::Split; obs_data_set_string(settings,"distribution","split"); publish(); image=capture(source);
     check(color_at(image,4,40,0,0,64)&&color_at(image,36,40,64,64,0)&&color_at(image,20,48,0,0,0,0)&&color_at(image,52,48,0,0,0,0),
         "Polygon plus Smooth Mesh preserves Split regions across multiple zones");
     layout.zones.resize(1); mapping::arrange(layout);
@@ -431,6 +432,8 @@ static void test_canvas_bounds(obs_source_t *source)
     check(color_at(image,24,16,64,0,0)&&color_at(image,40,16,0,0,0,0)&&color_at(image,24,40,0,0,0,0),"deformed source clips to configured canvas when rendered into a larger scene");
     obs_data_release(settings);
 }
+#include "multisource.hpp"
+#include "geometry-fixes.hpp"
 int main(int argc, char **argv)
 {
     check(argc == 5 && obs_startup("en-US", nullptr, nullptr), "libobs startup");
@@ -463,11 +466,15 @@ int main(int argc, char **argv)
     auto *settings = obs_data_create();
     obs_data_set_int(settings, "canvas_width", 64); obs_data_set_int(settings, "canvas_height", 64);
     auto *a = obs_source_create("obs_screen_mapper", "A", settings, nullptr);
-    auto *b = obs_source_create("obs_screen_mapper", "B", settings, nullptr);
+    // OBS retains the supplied obs_data object: independent sources need independent settings.
+    auto *b_settings=obs_data_create_from_json(obs_data_get_json(settings));
+    auto *b = obs_source_create("obs_screen_mapper", "B", b_settings, nullptr);obs_data_release(b_settings);
     obs_data_release(settings);
     pixel_check(a, true);
     select_input(a, obs_source_get_uuid(input)); check(children(a) == 1, "live input connected");
     pixel_check(a, false);
+    test_geometry_fixes(input);
+    test_multisource(a);
     test_zones(a);
     test_polygon(a);
     test_mesh(a);
@@ -478,7 +485,8 @@ int main(int argc, char **argv)
     select_input(a, obs_source_get_uuid(a)); check(children(a) == 0, "plugin rejects self selection");
     pixel_check(a, true);
     select_input(a, obs_source_get_uuid(input));
-    select_input(b, obs_source_get_uuid(a)); check(children(b) == 2, "live mapper chain");
+    select_input(b, obs_source_get_uuid(a));
+    check(children(b) == 2, "live mapper chain");
     select_input(a, obs_source_get_uuid(b)); check(children(a) == 0, "plugin rejects indirect cycle on update");
     select_input(b, ""); select_input(a, obs_source_get_uuid(input));
     obs_source_remove(input);

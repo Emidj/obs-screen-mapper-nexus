@@ -43,6 +43,7 @@ private:
     void activateTool(int value,bool enable=false);
     void refresh();
     void refreshSources();
+    void refreshInputStatus();
     void refreshSceneChoices();
     void updateSceneContext();
     void sync();
@@ -70,7 +71,9 @@ private:
     bool loading=false,dirty=false,gesture=false;
     std::string gestureBefore;
     QTimer timer;
-    QComboBox *sources=nullptr,*distribution=nullptr,*vertices=nullptr,*meshPoints=nullptr,*maskKind=nullptr,*cornerList=nullptr;
+    QComboBox *sources=nullptr,*zoneSources=nullptr,*distribution=nullptr,*vertices=nullptr,*meshPoints=nullptr,*maskKind=nullptr,*cornerList=nullptr;
+    QLabel *zoneSourceLabel=nullptr,*inputStatus=nullptr;
+    QComboBox *curveAxis=nullptr,*antialiasing=nullptr;
     QListWidget *zones=nullptr;
     QLineEdit *zoneName=nullptr,*maskPath=nullptr;
     QSpinBox *columns=nullptr,*rows=nullptr,*canvasWidth=nullptr,*canvasHeight=nullptr;
@@ -83,11 +86,10 @@ private:
     QComboBox *scenePicker=nullptr;
     MapperPreview::ViewState isolatedView{1,{}};
     bool refreshingScene=false;
-    QFormLayout *geometryForm=nullptr,*maskForm=nullptr,*polygonNumbersForm=nullptr,*meshNumbersForm=nullptr;
+    QFormLayout *geometryForm=nullptr,*maskForm=nullptr,*polygonNumbersForm=nullptr,*meshNumbersForm=nullptr,*uvForm=nullptr;
     QHBoxLayout *vertexActionRow=nullptr;
     std::unique_ptr<MapperPresets> presetStore;
     QComboBox *presetList=nullptr;
     QVector<PresetEntry> presetEntries;
     QString activePreset,workspaceReference,workspaceWarning,presetWarning;
 };
-

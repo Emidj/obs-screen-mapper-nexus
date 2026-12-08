@@ -5,12 +5,20 @@
 #include "mask-image.hpp"
 #include <memory>
 #include <cmath>
+#include <array>
 
 namespace mapping {
 struct MaskResource {
     MaskImage image;
     gs_texture_t *texture=nullptr;
-    explicit MaskResource(const std::string &path):image(load_mask_image(path)) {}
+    std::string source_path;long long revision=0;
+    std::array<float,4> bounds[2]{{0,0,0,0},{0,0,0,0}};
+    explicit MaskResource(const std::string &path):image(load_mask_image(path)),source_path(path) {
+        if(!image.error.empty()||image.pixels.empty())return;
+        for(int mode=0;mode<2;++mode){uint32_t left=image.width,top=image.height,right=0,bottom=0;bool found=false;
+            for(uint32_t y=0;y<image.height;++y)for(uint32_t x=0;x<image.width;++x){const auto *p=image.pixels.data()+(size_t(y)*image.width+x)*4;if(p[3]&&(!mode||p[0]||p[1]||p[2])){left=std::min(left,x);top=std::min(top,y);right=std::max(right,x+1);bottom=std::max(bottom,y+1);found=true;}}
+            if(found)bounds[mode]={float(left)/image.width,float(top)/image.height,float(right-left)/image.width,float(bottom-top)/image.height};}
+    }
     ~MaskResource() { if(texture) { obs_enter_graphics(); gs_texture_destroy(texture); obs_leave_graphics(); } }
     gs_texture_t *get_texture()
     {
@@ -115,4 +123,3 @@ float4 PS(VertData input):TARGET {
 technique Draw { pass { vertex_shader=VS(input); pixel_shader=PS(input); } }
 )SHADER";
 }
-

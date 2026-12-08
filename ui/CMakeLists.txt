@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(screen_mapper_editor VERSION 1.0.0 LANGUAGES CXX RC)
+project(screen_mapper_editor VERSION 1.1.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 17)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
